@@ -295,6 +295,13 @@
         border: none; background: none; padding: 0.25rem 0; min-height: 2.25rem;
         color: var(--accent); font-size: 0.8125rem; font-weight: 700; text-decoration: underline;
       }
+      .chrome-guide { margin-top: 1rem; border-top: 1px solid var(--border); padding-top: 0.875rem; }
+      .chrome-guide h4 { margin: 0 0 0.5rem; font-size: 0.9375rem; font-weight: 700; }
+      .chrome-guide .btn-row .btn { white-space: normal; font-size: 0.9375rem; text-align: center; }
+      .chrome-url {
+        background: var(--surface-alt); border-radius: 10px; padding: 0.625rem 0.75rem;
+        font-size: 0.8125rem; word-break: break-all; user-select: all; -webkit-user-select: all;
+      }
 
       /* map picker */
       .map-backdrop {
@@ -1287,7 +1294,7 @@ function renderForm(editing) {
       },
       (err) => {
         fail(err.code === 1
-          ? "位置情報の利用が許可されていません。下の「位置情報が許可できないときは」から設定方法を確認するか、「地図で選ぶ」で釣り場を指定してください。"
+          ? "位置情報の利用が許可されていません。下の「位置情報が許可できないときは」から設定方法や、ホーム画面からChromeで開く方法を確認するか、「地図で選ぶ」で釣り場を指定してください。"
           : "現在地を取得できませんでした。電波の良い場所でもう一度お試しいただくか、「地図で選ぶ」で釣り場を指定してください。");
       },
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
@@ -1488,6 +1495,40 @@ function renderForm(editing) {
     <script>
 "use strict";
 /* ---------- location permission guide ---------- */
+/* 今開いているページをiPhoneのChromeで開くためのアドレス。
+   https:// の代わりに googlechromes:// を使うとChromeアプリが起動する。
+   ホスト名は今のページから取るので、どのURLで公開されていてもそのまま使える。 */
+function chromeOpenUrl() {
+  if (!location.host) return "";
+  const scheme = location.protocol === "http:" ? "googlechrome://" : "googlechromes://";
+  return scheme + location.host + location.pathname;
+}
+function chromeHomeGuideHtml() {
+  const url = chromeOpenUrl();
+  let h = '<div class="chrome-guide">' +
+    "<h4>ホーム画面からChromeで開く（iPhone）</h4>" +
+    '<p class="hint" style="margin:0 0 0.5rem">Chromeでは位置取得できるのに、ホーム画面のアイコンからだと「許可されていません」になることがあります。ホーム画面のアイコンはSafari系の別扱いで、Chromeで許可した設定も、保存した記録も引き継がれません。その場合は、タップするとChromeで開くアイコンを次の方法で作れます。</p>' +
+    '<ol class="steps">' +
+    "<li>記録がある場合は、先に今のアイコンで開いた状態で「バックアップ」画面からバックアップファイルを書き出し、iCloud Driveなどに保存してください（Chrome側には記録が自動では移りません）。</li>" +
+    "<li>iPhoneの「ショートカット」アプリを開き、右上の「＋」をタップします。</li>" +
+    "<li>「アクションを追加」をタップし、検索欄に「URLを開く」と入力して、そのアクションを選びます。</li>" +
+    "<li>URLの欄に、下のアドレスを貼り付けます（httpsの代わりにgooglechromesで始まるアドレスです）。</li>" +
+    "</ol>";
+  if (url) {
+    h += '<div class="chrome-url tnum" style="margin:0.5rem 0">' + esc(url) + "</div>" +
+      '<div class="btn-row">' +
+      '<button type="button" class="btn btn-outline" data-copy-chrome-url>アドレスをコピー</button>' +
+      '<a class="btn btn-accent" href="' + esc(url) + '">今すぐChromeで開く</a></div>';
+  }
+  h += '<ol class="steps" start="5" style="margin-top:0.5rem">' +
+    "<li>ショートカットの名前を「釣果記録」に変え、共有ボタン（または「…」の詳細）から「ホーム画面に追加」を選び、アイコンと名前を確認して「追加」をタップします。</li>" +
+    "<li>新しいアイコンをタップするとChromeでこのページが開きます（一瞬だけショートカットの画面が出ます）。「バックアップ」画面から書き出したファイルを読み込めば、記録が戻ります。</li>" +
+    "<li>Chrome側で記録と「位置取得」を確認できたら、古いアイコンは削除して大丈夫です。確認する前に消すと、古いアイコン側の記録も一緒に消えることがあります。</li>" +
+    "</ol>" +
+    '<p class="hint-xs" style="margin:0.5rem 0 0">Chromeでこのページを開いて共有メニューから「ホーム画面に追加」でもアイコンは作れますが、ウェブアプリとして開く形になるとChromeのタブとは別扱いになり、位置情報の許可や記録が引き継がれない場合があります。確実にChromeで開きたい場合は上のショートカット方式を使ってください。「今すぐChromeで開く」はChromeアプリが入っている場合だけ動きます。</p>' +
+    "</div>";
+  return h;
+}
 function locationGuideStepsHtml(platform) {
   if (platform === "android") {
     return '<ol class="steps">' +
@@ -1503,7 +1544,9 @@ function locationGuideStepsHtml(platform) {
     "<li>一度「許可しない」を選ぶと、次からは確認が表示されません。その場合はiPhoneの「設定」→「プライバシーとセキュリティ」→「位置情報サービス」をオンにしてください。</li>" +
     "<li>同じ画面の一覧で「SafariのWebサイト」をタップし、「このAppの使用中のみ許可」を選び、「正確な位置」もオンにしてください。ホーム画面のアイコンから開いている場合は、一覧に「釣果記録」と出ていればそちらも同じように設定してください。</li>" +
     "<li>Safariで開いている場合は、アドレスバー左のアイコン（「ぁあ」など）→「Webサイトの設定」→「位置情報」→「許可」でも変更できます。</li>" +
+    "<li>それでも「許可されていません」と出る場合は、「設定」→「Safari」（新しいiOSでは「アプリ」→「Safari」）→「位置情報」で、このサイトと「その他のWebサイト」の両方を「許可」にしてみてください。設定を変えたら、アプリを一度完全に閉じて開き直してから「位置取得」を押します。</li>" +
     "</ol>" +
+    chromeHomeGuideHtml() +
     '<p class="hint-xs" style="margin:0.5rem 0 0">許可できなくても大丈夫です。帰宅後に記録するときは「地図で選ぶ」で釣り場をタップすれば、潮汐・天気もその場所のものが自動で入ります。</p>';
 }
 function locationGuideHtml() {
@@ -1514,6 +1557,28 @@ function locationGuideHtml() {
     '<div class="loc-guide-steps">' + locationGuideStepsHtml(platform) + "</div>";
 }
 function wireLocationGuide(root) {
+  if (!root.dataset.copyWired) {
+    root.dataset.copyWired = "1";
+    root.addEventListener("click", (e) => {
+      const b = e.target.closest ? e.target.closest("[data-copy-chrome-url]") : null;
+      if (!b) return;
+      const url = chromeOpenUrl();
+      const done = () => showToast("アドレスをコピーしました。ショートカットのURL欄に貼り付けてください");
+      const fallback = () => {
+        const ta = document.createElement("textarea");
+        ta.value = url;
+        ta.style.position = "fixed"; ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand("copy"); done(); }
+        catch (err) { showToast("コピーできませんでした。アドレスを長押ししてコピーしてください"); }
+        ta.remove();
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(done, fallback);
+      } else fallback();
+    });
+  }
   root.querySelectorAll("[data-loc-platform]").forEach((b) => {
     b.addEventListener("click", () => {
       const p = b.getAttribute("data-loc-platform");
@@ -2011,7 +2076,7 @@ function renderPlaces() {
         btn.innerHTML = icon("pin", 20) + "位置取得";
         msg.className = "msg-err"; msg.style.display = "block";
         msg.textContent = err.code === 1
-          ? "位置情報の利用が許可されていません。下の「位置情報が許可できないときは」から設定方法を確認するか、「地図で選ぶ」で場所を指定してください。"
+          ? "位置情報の利用が許可されていません。下の「位置情報が許可できないときは」から設定方法や、ホーム画面からChromeで開く方法を確認するか、「地図で選ぶ」で場所を指定してください。"
           : "現在地を取得できませんでした。電波の良い場所でもう一度お試しいただくか、「地図で選ぶ」で場所を指定してください。";
       },
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
@@ -2325,7 +2390,10 @@ function renderBackup() {
   body += '<section class="guide-section"><div class="card guide-card">' +
     '<h3 style="margin-top:0">' + icon("home", 20) + "アプリとして使う（ホーム画面に追加）</h3>";
   if (state.standalone) {
-    body += '<p class="hint" style="margin:0">このページはすでにアプリとして起動しています。ホーム画面の魚アイコンから開いた状態です。</p>';
+    body += '<p class="hint" style="margin:0">このページはすでにアプリとして起動しています。ホーム画面の魚アイコンから開いた状態です。</p>' +
+      (state.platform === "ios"
+        ? '<p class="hint" style="margin:0.5rem 0 0">iPhoneで「位置取得」が許可できない場合は、上の「位置情報の取得を許可する方法」のiPhone欄にある「ホーム画面からChromeで開く」の手順で、タップするとChromeで開くアイコンを作れます。記録は自動では移らないので、先にこの画面からバックアップを書き出してください。</p>'
+        : "");
   } else {
     body += '<p class="hint" style="margin:0 0 0.75rem">このアプリはPWAに対応しています。ホーム画面に追加すると、魚のアイコンからアプリのように開けるようになります。</p>' +
       '<div id="install-area"></div>' +
