@@ -176,6 +176,35 @@
       .catch-meta .place { display: inline-flex; align-items: center; gap: 0.25rem; min-width: 0; }
       .catch-meta svg { width: 0.875rem; height: 0.875rem; flex-shrink: 0; }
       .catch-memo { display: block; margin-top: 0.125rem; font-size: 0.875rem; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+      /* 同日の記録を1かたまりにする日別グループ */
+      .day-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1rem; }
+      .day-group {
+        border: 1px solid var(--border); background: var(--surface);
+        border-radius: var(--radius); overflow: hidden;
+      }
+      .day-head {
+        display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.25rem 0.75rem;
+        background: var(--surface-alt); padding: 0.625rem 1rem;
+      }
+      .day-head-main { min-width: 0; flex: 1; }
+      .day-date { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; font-size: 1.0625rem; font-weight: 700; }
+      .day-places { display: block; margin-top: 0.125rem; font-size: 0.8125rem; color: var(--dim); }
+      .day-summary { font-size: 0.8125rem; color: var(--dim); text-align: right; }
+      .day-summary .tnum { font-weight: 700; color: var(--text); }
+      .day-tides { display: flex; flex-wrap: wrap; gap: 0.25rem; justify-content: flex-end; margin-top: 0.25rem; }
+      .catch-row {
+        display: flex; width: 100%; gap: 0.75rem; text-align: left; align-items: flex-start;
+        border: none; border-top: 1px solid var(--border); background: var(--surface);
+        padding: 0.75rem 1rem; color: var(--text);
+      }
+      .catch-row .catch-thumb, .catch-row .catch-thumb-empty { width: 3.75rem; height: 3.75rem; }
+      .catch-row .catch-thumb-empty svg { width: 1.625rem; height: 1.625rem; }
+      .catch-memo-row {
+        display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+        overflow: hidden; margin-top: 0.125rem; font-size: 0.875rem; color: var(--dim);
+        white-space: pre-wrap; word-break: break-word;
+      }
       .empty-box {
         border: 1px dashed var(--border); background: var(--surface);
         border-radius: var(--radius); padding: 3rem 1rem; text-align: center;
@@ -467,6 +496,43 @@ function tackleItemLabel(item) {
   return (item.category === "mainLine" || item.category === "leader")
     ? item.name + "号" : item.name;
 }
+/* 魚の名前が空の記録は「メモだけの記録」として扱う（釣れなかった日のメモ用） */
+function isMemoOnly(c) { return !c.fishName; }
+function recordTitle(c) { return isMemoOnly(c) ? "メモ" : c.fishName; }
+function localDateKey(iso) {
+  const d = new Date(iso);
+  return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+}
+function formatDayHead(iso) {
+  const d = new Date(iso);
+  const year = d.getFullYear() !== new Date().getFullYear() ? d.getFullYear() + "年" : "";
+  return year + (d.getMonth() + 1) + "月" + d.getDate() + "日（" + WEEKDAYS[d.getDay()] + "）";
+}
+function relativeDayLabel(iso) {
+  const key = localDateKey(iso);
+  const today = new Date();
+  if (key === localDateKey(today.toISOString())) return "今日";
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (key === localDateKey(yesterday.toISOString())) return "昨日";
+  return "";
+}
+/* 保存済みタイドグラフ（その日の潮位推移）を安全な形に整える */
+function sanitizeTideChart(raw) {
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.hourly)) return null;
+  const points = (arr) => (Array.isArray(arr) ? arr : [])
+    .filter((e) => e && typeof e.time === "string" && e.cm != null && !Number.isNaN(Number(e.cm)))
+    .map((e) => ({ time: e.time, cm: Number(e.cm) }));
+  const hourly = points(raw.hourly);
+  if (hourly.length < 2) return null;
+  return {
+    date: typeof raw.date === "string" ? raw.date : "",
+    portName: String(raw.portName || ""),
+    tideName: String(raw.tideName || ""),
+    hourly,
+    floods: points(raw.floods),
+    edds: points(raw.edds),
+  };
+}
 function tackleRows(t) {
   const rows = [];
   if (t.tackleRod) rows.push({ label: "ロッド", value: t.tackleRod });
@@ -496,6 +562,7 @@ const ICON_PATHS = {
   save: '<path d="M5 3.5h11L20.5 8v12a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1Z"/><path d="M7.5 3.5V9h8V3.5"/><rect x="7" y="14" width="10" height="7"/>',
   map: '<path d="M9 4L3.5 6v14L9 18l6 2 5.5-2V4L15 6 9 4Z"/><path d="M9 4v14M15 6v14"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  note: '<path d="M6 3.5h8.5L19 8v12.5H6z"/><path d="M14.5 3.5V8H19"/><path d="M9 12.5h6M9 16h6"/>',
   target: '<circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/>',
 };
 function icon(name, size) {
@@ -524,13 +591,14 @@ function normalizeCatch(r) {
     fishName: String(r.fishName || ""),
     sizeCm: r.sizeCm != null ? Number(r.sizeCm) : null,
     weightG: r.weightG != null ? Number(r.weightG) : null,
-    count: r.count != null ? Number(r.count) : 1,
+    count: r.count != null ? Number(r.count) : (r.fishName ? 1 : 0),
     caughtAt: String(r.caughtAt || new Date().toISOString()),
     placeName: String(r.placeName || ""),
     latitude: r.latitude != null ? Number(r.latitude) : null,
     longitude: r.longitude != null ? Number(r.longitude) : null,
     tideName: String(r.tideName || ""),
     tidePortName: String(r.tidePortName || ""),
+    tideChart: sanitizeTideChart(r.tideChart),
     tempC: r.tempC != null ? Number(r.tempC) : null,
     windSpeedMs: r.windSpeedMs != null ? Number(r.windSpeedMs) : null,
     windDirectionDeg: r.windDirectionDeg != null ? Number(r.windDirectionDeg) : null,
@@ -763,7 +831,7 @@ async function fetchConditions(lat, lng, date, hour) {
 }
 
 /* ---------- tide graph (SVG) ---------- */
-function tideGraphSvg(hourly, floods, edds, targetTime) {
+function tideGraphSvg(hourly, floods, edds, targetTime, targetLabel) {
   if (!hourly || hourly.length < 2) return "";
   const W = 320, H = 150, padL = 34, padR = 8, padT = 14, padB = 20;
   const cms = hourly.map((p) => p.cm);
@@ -782,7 +850,7 @@ function tideGraphSvg(hourly, floods, edds, targetTime) {
   s += '<path d="' + area + '" fill="var(--accent)" opacity="0.14"/>';
   s += '<path d="' + line + '" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>';
   s += '<line x1="' + targetX + '" y1="' + (padT - 4) + '" x2="' + targetX + '" y2="' + (H - padB) + '" stroke="var(--float)" stroke-width="1.5" stroke-dasharray="4 3"/>';
-  s += '<text x="' + Math.min(Math.max(targetX, 30), W - 34) + '" y="' + (padT - 5) + '" text-anchor="middle" font-size="9" fill="var(--float-dark)" font-weight="700">釣れた時刻</text>';
+  s += '<text x="' + Math.min(Math.max(targetX, 30), W - 34) + '" y="' + (padT - 5) + '" text-anchor="middle" font-size="9" fill="var(--float-dark)" font-weight="700">' + esc(targetLabel || "釣れた時刻") + "</text>";
   for (const e of floods) {
     s += '<g><circle cx="' + x(mins(e.time)) + '" cy="' + y(e.cm) + '" r="3" fill="var(--accent)"/>' +
       '<text x="' + x(mins(e.time)) + '" y="' + (y(e.cm) - 6) + '" text-anchor="middle" font-size="9" fill="var(--text)">満潮 ' + esc(e.time) + "</text></g>";
@@ -882,49 +950,89 @@ function monthStats() {
     const d = new Date(c.caughtAt);
     return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
   });
-  const fish = list.reduce((s, c) => s + c.count, 0);
+  const days = new Set(list.map((c) => localDateKey(c.caughtAt))).size;
+  const fish = list.reduce((sum, c) => sum + c.count, 0);
   let max = null;
   for (const c of list) if (c.sizeCm != null && (max == null || c.sizeCm > max)) max = c.sizeCm;
-  return { trips: list.length, fish, max };
+  return { days, fish, max };
+}
+
+/* 同日の記録を1かたまりにまとめる（新しい日が上、日の中も新しい順） */
+function groupByDay(list) {
+  const groups = [];
+  const byKey = new Map();
+  for (const c of list) {
+    const key = localDateKey(c.caughtAt);
+    let g = byKey.get(key);
+    if (!g) { g = { key, records: [] }; byKey.set(key, g); groups.push(g); }
+    g.records.push(c);
+  }
+  return groups;
 }
 
 function renderList() {
   const list = visibleCatches();
   const st = monthStats();
   let body = '<div class="wrap" style="padding-bottom:11rem">';
+  const statsText = "今月：" + st.days + "日" +
+    (st.fish > 0 ? "・" + st.fish + "匹" : "") +
+    (st.max != null ? "・最大 " + st.max + "cm" : "");
   body += '<div class="page-title"><h2><span class="title-badge">' + icon("fish", 24) + "</span>釣果記録</h2>" +
-    '<p class="tnum hint" style="margin:0">今月：' + st.trips + "件・" + st.fish + "匹" +
-    (st.max != null ? "・最大 " + st.max + "cm" : "") + "</p></div>";
+    '<p class="tnum hint" style="margin:0">' + statsText + "</p></div>";
   if (list.length === 0) {
     body += '<div class="empty-box"><span class="empty-badge">' + icon("fish", 32) + "</span>" +
-      '<p style="margin:0.75rem 0 0;font-weight:600">まだ釣果がありません</p>' +
-      '<p class="hint" style="margin:0.25rem 0 0">釣れたら下のボタンから記録しましょう。オフラインでも記録できます。</p>' +
+      '<p style="margin:0.75rem 0 0;font-weight:600">まだ記録がありません</p>' +
+      '<p class="hint" style="margin:0.25rem 0 0">釣れたら下のボタンから記録しましょう。釣れなかった日は、メモだけでも残せます。オフラインでも記録できます。</p>' +
       '<div style="margin-top:1rem;color:var(--cta)">' + icon("wave", 40) + "</div></div>";
   } else {
-    body += '<ul class="catch-list">';
-    for (const c of list) {
-      body += '<li><button type="button" class="catch-card" data-open="' + esc(c.localId) + '" aria-label="' + esc(c.fishName) + 'の記録を開く">';
-      body += c.photoDataUrl
-        ? '<img class="catch-thumb" src="' + c.photoDataUrl + '" alt="">'
-        : '<span class="catch-thumb-empty">' + icon("fish", 32) + "</span>";
-      body += '<span class="catch-main"><span class="catch-line1">' +
-        '<span class="catch-fish">' + esc(c.fishName) + "</span>" +
-        (c.sizeCm != null ? '<span class="catch-size tnum">' + c.sizeCm + "cm</span>" : "") +
-        (c.weightG != null ? '<span class="catch-size tnum">' + formatWeight(c.weightG) + "</span>" : "") +
-        (c.count > 1 ? '<span class="catch-count tnum">×' + c.count + "</span>" : "") +
-        "</span>" +
-        '<span class="catch-sub tnum">' + formatDateTime(c.caughtAt) + "</span>" +
-        '<span class="catch-meta"><span class="place">' + icon("pin", 14) + "<span>" + esc(c.placeName) + "</span></span>" +
-        (c.tideName ? '<span class="tag">' + esc(c.tideName) + "</span>" : "") +
-        "</span>" +
-        (c.memo ? '<span class="catch-memo">' + esc(c.memo) + "</span>" : "") +
-        "</span></button></li>";
+    body += '<ul class="day-list">';
+    for (const g of groupByDay(list)) {
+      const first = g.records[0];
+      const rel = relativeDayLabel(first.caughtAt);
+      const places = [...new Set(g.records.map((c) => c.placeName).filter(Boolean))];
+      const tides = [...new Set(g.records.map((c) => c.tideName).filter(Boolean))];
+      const fishTotal = g.records.reduce((sum, c) => sum + c.count, 0);
+      let maxSize = null;
+      for (const c of g.records) if (c.sizeCm != null && (maxSize == null || c.sizeCm > maxSize)) maxSize = c.sizeCm;
+      const summary = '<span class="tnum">' + g.records.length + "件</span>" +
+        (fishTotal > 0 ? '・<span class="tnum">' + fishTotal + "匹</span>" : "") +
+        (maxSize != null ? '・最大 <span class="tnum">' + maxSize + "cm</span>" : "");
+      body += '<li class="day-group"><div class="day-head"><div class="day-head-main">' +
+        '<span class="day-date">' + esc(formatDayHead(first.caughtAt)) +
+        (rel ? '<span class="tag tag-accent" style="margin-left:0">' + rel + "</span>" : "") + "</span>" +
+        (places.length > 0 ? '<span class="day-places">' + esc(places.join("・")) + "</span>" : "") +
+        '</div><div class="day-summary">' + summary +
+        (tides.length > 0
+          ? '<span class="day-tides">' + tides.map((t) => '<span class="tag">' + esc(t) + "</span>").join("") + "</span>"
+          : "") +
+        "</div></div>";
+      for (const c of g.records) {
+        const memoOnly = isMemoOnly(c);
+        const time = pad(new Date(c.caughtAt).getHours()) + ":" + pad(new Date(c.caughtAt).getMinutes());
+        body += '<button type="button" class="catch-row" data-open="' + esc(c.localId) +
+          '" aria-label="' + esc(recordTitle(c)) + 'の記録を開く">';
+        body += c.photoDataUrl
+          ? '<img class="catch-thumb" src="' + c.photoDataUrl + '" alt="">'
+          : '<span class="catch-thumb-empty">' + icon(memoOnly ? "note" : "fish", 26) + "</span>";
+        body += '<span class="catch-main"><span class="catch-line1">' +
+          '<span class="catch-fish">' + esc(recordTitle(c)) + "</span>" +
+          (c.sizeCm != null ? '<span class="catch-size tnum">' + c.sizeCm + "cm</span>" : "") +
+          (c.weightG != null ? '<span class="catch-size tnum">' + formatWeight(c.weightG) + "</span>" : "") +
+          (c.count > 1 ? '<span class="catch-count tnum">×' + c.count + "</span>" : "") +
+          "</span>" +
+          '<span class="catch-meta"><span class="tnum">' + time + "</span>" +
+          (c.placeName ? '<span class="place">' + icon("pin", 14) + "<span>" + esc(c.placeName) + "</span></span>" : "") +
+          "</span>" +
+          (c.memo ? '<span class="catch-memo-row">' + esc(c.memo) + "</span>" : "") +
+          "</span></button>";
+      }
+      body += "</li>";
     }
     body += "</ul>";
   }
   body += "</div>";
   body += bottomBarWithTabs(
-    '<button type="button" id="btn-new" class="btn btn-cta btn-block" style="padding-top:0.875rem;padding-bottom:0.875rem;font-size:1rem">釣果を記録する</button>'
+    '<button type="button" id="btn-new" class="btn btn-cta btn-block" style="padding-top:0.875rem;padding-bottom:0.875rem;font-size:1rem">釣果・メモを記録する</button>'
   );
   appEl.innerHTML = body;
   appEl.querySelectorAll("[data-open]").forEach((b) => {
@@ -943,22 +1051,53 @@ function renderList() {
 }
 
 /* ---------- detail view ---------- */
+/* 詳細画面のタイドグラフ（保存済みデータ、またはその場で取得したデータ） */
+function tideChartHtml(chart, timeStr, memoOnly) {
+  let h = '<div class="card" style="padding:1rem">';
+  if (chart.portName) {
+    h += '<p style="margin:0;font-size:0.875rem">最寄りの潮位観測港：<span style="font-weight:700">' +
+      esc(chart.portName) + "</span>" +
+      (chart.tideName ? '<span class="tag tag-accent">' + esc(chart.tideName) + "</span>" : "") + "</p>";
+  }
+  h += '<div style="margin-top:0.25rem">' +
+    tideGraphSvg(chart.hourly, chart.floods, chart.edds, timeStr, memoOnly ? "記録した時刻" : "釣れた時刻") + "</div>" +
+    '<p class="tnum hint-xs" style="margin:0">潮位はcm（観測港の基準面からの高さ）</p>';
+  if (chart.floods.length > 0 || chart.edds.length > 0) {
+    h += '<div style="margin-top:0.5rem;display:flex;flex-wrap:wrap;gap:0.375rem">' +
+      chart.floods.map((e) => '<span class="tag tnum">満潮 ' + esc(e.time) + "・" + Math.round(e.cm) + "cm</span>").join("") +
+      chart.edds.map((e) => '<span class="tag tnum">干潮 ' + esc(e.time) + "・" + Math.round(e.cm) + "cm</span>").join("") +
+      "</div>";
+  }
+  return h + "</div>";
+}
+
 function renderDetail(record) {
-  const hasEnv = record.tidePortName !== "" || record.tempC != null || record.windSpeedMs != null ||
-    record.waveHeightM != null || record.waterTempC != null;
+  const memoOnly = isMemoOnly(record);
+  const localVal = toLocalInputValue(record.caughtAt);
+  const dateStr = localVal.slice(0, 10);
+  const timeStr = localVal.slice(11, 16);
+  /* 保存済みグラフがあればオフラインでも表示。なければ位置（または観測港名）から取得する */
+  const savedChart = record.tideChart && record.tideChart.date === dateStr ? record.tideChart : null;
+  const portByName = !savedChart && record.tidePortName
+    ? TIDE_PORTS.find((tp) => tp[2] === record.tidePortName) : null;
+  const tideCoords = record.latitude != null && record.longitude != null
+    ? { lat: record.latitude, lng: record.longitude }
+    : (portByName ? { lat: portByName[3], lng: portByName[4] } : null);
+  const canFetchTide = !savedChart && tideCoords != null;
+
   const envRows = [];
-  if (record.tidePortName) envRows.push({ label: "観測港", value: record.tidePortName });
+  if (record.tidePortName && !savedChart && !canFetchTide) envRows.push({ label: "観測港", value: record.tidePortName });
   if (record.tempC != null) envRows.push({ label: "気温", value: record.tempC + "℃" });
   if (record.windSpeedMs != null) envRows.push({ label: "風", value: (record.windDirectionDeg != null ? windDirLabel(record.windDirectionDeg) + " " : "") + record.windSpeedMs + "m/s" });
   if (record.waveHeightM != null) envRows.push({ label: "波の高さ", value: record.waveHeightM + "m" });
   if (record.waterTempC != null) envRows.push({ label: "水温", value: record.waterTempC + "℃" });
-  const rows = [
-    { label: "日時", value: formatFullDateTime(record.caughtAt) },
-    { label: "釣り場", value: record.placeName },
-  ];
+  const hasEnv = envRows.length > 0 || savedChart != null || canFetchTide;
+
+  const rows = [{ label: "日時", value: formatFullDateTime(record.caughtAt) }];
+  if (record.placeName) rows.push({ label: "釣り場", value: record.placeName });
   if (record.sizeCm != null) rows.push({ label: "サイズ", value: record.sizeCm + "cm" });
   if (record.weightG != null) rows.push({ label: "重さ", value: formatWeight(record.weightG) + "（" + record.weightG.toLocaleString("ja-JP") + "g）" });
-  rows.push({ label: "匹数", value: record.count + "匹" });
+  if (!memoOnly) rows.push({ label: "匹数", value: record.count + "匹" });
   if (record.tideName) rows.push({ label: "潮汐", value: record.tideName });
   if (record.latitude != null && record.longitude != null) {
     rows.push({ label: "位置", value: record.latitude.toFixed(5) + ", " + record.longitude.toFixed(5) });
@@ -969,20 +1108,29 @@ function renderDetail(record) {
 
   let body = '<div class="wrap" style="padding-bottom:2.5rem">';
   body += '<div class="view-head"><button type="button" class="back-btn" id="btn-back" aria-label="一覧へ戻る">' + icon("back", 20) + "</button>" +
-    "<h2>" + esc(record.fishName) +
+    "<h2>" + esc(recordTitle(record)) +
     (record.sizeCm != null ? '<span class="tnum" style="margin-left:0.5rem;font-size:1rem;font-weight:600;color:var(--dim)">' + record.sizeCm + "cm</span>" : "") +
     (record.weightG != null ? '<span class="tnum" style="margin-left:0.5rem;font-size:1rem;font-weight:600;color:var(--dim)">' + formatWeight(record.weightG) + "</span>" : "") +
     "</h2></div>";
   if (record.photoDataUrl) {
-    body += '<img src="' + record.photoDataUrl + '" alt="' + esc(record.fishName) + 'の写真" style="display:block;width:100%;max-height:20rem;object-fit:cover;border:1px solid var(--border);border-radius:var(--radius);margin-bottom:1.25rem">';
+    body += '<img src="' + record.photoDataUrl + '" alt="' + esc(recordTitle(record)) + 'の写真" style="display:block;width:100%;max-height:20rem;object-fit:cover;border:1px solid var(--border);border-radius:var(--radius);margin-bottom:1.25rem">';
   }
   body += dl(rows, false);
-  if (hasEnv) {
-    body += '<h3 class="field-label" style="margin-top:1rem;color:var(--dim)">潮汐・天気（自動取得）</h3>' + dl(envRows, false);
-  }
   if (record.memo) {
     body += '<div class="card" style="margin-top:1rem;padding:0.75rem 1rem"><h3 class="field-label" style="color:var(--dim)">メモ</h3>' +
       '<p style="margin:0;white-space:pre-wrap">' + esc(record.memo) + "</p></div>";
+  }
+  if (hasEnv) {
+    body += '<h3 class="field-label" style="margin-top:1rem;color:var(--dim)">潮汐・天気（自動取得）</h3>';
+    if (savedChart) {
+      body += tideChartHtml(savedChart, timeStr, memoOnly);
+    } else if (canFetchTide) {
+      body += '<div id="detail-tide"><div class="card" style="padding:1rem">' +
+        '<p class="hint" role="status" style="margin:0">この日のタイドグラフを取得中…</p></div></div>';
+    }
+    if (envRows.length > 0) {
+      body += '<div style="margin-top:' + (savedChart || canFetchTide ? "0.75rem" : "0") + '">' + dl(envRows, false) + "</div>";
+    }
   }
   const tRows = tackleRows(record);
   if (tRows.length > 0) {
@@ -994,6 +1142,41 @@ function renderDetail(record) {
     '<p id="delete-note" class="hint" style="text-align:center;display:none">削除すると元に戻せません。</p>';
   body += "</div>";
   appEl.innerHTML = body;
+
+  /* 過去の記録（グラフ未保存）は、記録した場所・日付で潮汐を取り直して表示する。
+     取得できたら記録に保存しておき、次回からはオフラインでも見られるようにする
+     （表示しただけではバックアップの「変更あり」にはしない）。 */
+  if (canFetchTide) {
+    const loadTide = () => {
+      const el = document.getElementById("detail-tide");
+      if (!el) return;
+      el.innerHTML = '<div class="card" style="padding:1rem">' +
+        '<p class="hint" role="status" style="margin:0">この日のタイドグラフを取得中…</p></div>';
+      const fail = (text) => {
+        if (document.getElementById("detail-tide") !== el) return;
+        el.innerHTML = '<div class="card" style="padding:1rem">' +
+          '<p class="hint" role="alert" style="margin:0">' + esc(text) + "</p>" +
+          '<button type="button" id="detail-tide-retry" class="btn btn-outline" style="font-size:0.875rem;margin-top:0.5rem">もう一度取得する</button></div>';
+        document.getElementById("detail-tide-retry").addEventListener("click", loadTide);
+      };
+      if (!state.online) { fail("オフラインのため、この日のタイドグラフを取得できませんでした。通信できる場所で開き直すと表示されます。"); return; }
+      fetchTide(tideCoords.lat, tideCoords.lng, dateStr).then((tide) => {
+        if (document.getElementById("detail-tide") !== el) return;
+        if (!tide) { fail("この付近の潮汐データ（日本沿岸）が見つかりませんでした。"); return; }
+        const chart = {
+          date: dateStr, portName: tide.portName, tideName: tide.tideName,
+          hourly: tide.hourly, floods: tide.floods, edds: tide.edds,
+        };
+        el.innerHTML = tideChartHtml(chart, timeStr, memoOnly);
+        const idx = state.catches.findIndex((c) => c.localId === record.localId);
+        if (idx >= 0 && !state.catches[idx].tideChart) {
+          state.catches[idx].tideChart = chart;
+          writeJson(CATCHES_KEY, state.catches);
+        }
+      }).catch(() => fail("この日のタイドグラフを取得できませんでした。通信状態を確認してください。"));
+    };
+    loadTide();
+  }
 
   document.getElementById("btn-back").addEventListener("click", () => {
     state.view = { kind: "list" }; render();
@@ -1025,7 +1208,7 @@ function renderDetail(record) {
 /* ---------- catch form ---------- */
 function renderForm(editing) {
   const F = {
-    count: editing ? editing.count : 1,
+    count: editing ? Math.max(1, editing.count) : 1,
     coords: editing && editing.latitude != null && editing.longitude != null
       ? { lat: editing.latitude, lng: editing.longitude } : null,
     tideName: editing ? editing.tideName : "",
@@ -1035,6 +1218,7 @@ function renderForm(editing) {
       waveHeightM: editing.waveHeightM, waterTempC: editing.waterTempC,
     } : { tidePortName: "", tempC: null, windSpeedMs: null, windDirectionDeg: null, waveHeightM: null, waterTempC: null },
     photo: editing ? editing.photoDataUrl : null,
+    tideChart: editing ? editing.tideChart : null,
     tacklePick: { rod: "", reel: "", lure: "", mainLine: "", leader: "" },
     condSeq: 0,
     condTimer: null,
@@ -1076,7 +1260,7 @@ function renderForm(editing) {
 
   let body = '<div class="wrap" style="padding-bottom:10rem">';
   body += '<div class="view-head"><button type="button" class="back-btn" id="btn-cancel" aria-label="戻る">' + icon("back", 20) + "</button>" +
-    "<h2>" + (editing ? "記録を編集" : "釣果を記録") + "</h2></div>";
+    "<h2>" + (editing ? "記録を編集" : "釣果・メモを記録") + "</h2></div>";
   body += '<div class="form-stack">';
 
   /* photo */
@@ -1088,6 +1272,7 @@ function renderForm(editing) {
   /* fish */
   body += '<div><label class="field-label" for="fish-name">魚の名前</label>' +
     '<input id="fish-name" class="input" placeholder="例：マダイ、アオリイカ" value="' + esc(editing ? editing.fishName : "") + '">' +
+    '<p class="hint-xs" style="margin-top:0.25rem">釣れなかった日などは、魚の名前を空にしてメモだけでも保存できます。</p>' +
     '<p class="field-error" id="err-fish" role="alert" style="display:none"></p></div>';
 
   body += '<div class="grid-2">' +
@@ -1120,6 +1305,7 @@ function renderForm(editing) {
   /* place + GPS */
   body += '<div><label class="field-label" for="place-name">釣り場</label>' +
     '<input id="place-name" class="input" placeholder="例：◯◯漁港の堤防" value="' + esc(editing ? editing.placeName : "") + '">' +
+    '<p class="hint-xs" style="margin-top:0.25rem">メモだけの記録では、釣り場は空でも保存できます。</p>' +
     '<p class="field-error" id="err-place" role="alert" style="display:none"></p>' +
     '<div class="btn-row" style="margin-top:0.5rem">' +
     '<button type="button" id="btn-locate" class="btn btn-accent">' + icon("pin", 20) + "位置取得</button>" +
@@ -1140,12 +1326,13 @@ function renderForm(editing) {
 
   /* memo */
   body += '<div><label class="field-label" for="memo">メモ</label>' +
-    '<textarea id="memo" class="input" rows="4" placeholder="仕掛けやエサ、天気、ひとこと感想など">' + esc(editing ? editing.memo : "") + "</textarea></div>";
+    '<textarea id="memo" class="input" rows="4" placeholder="仕掛けやエサ、天気、ひとこと感想など。釣れなかった日の様子だけでも残せます">' + esc(editing ? editing.memo : "") + "</textarea>" +
+    '<p class="field-error" id="err-memo" role="alert" style="display:none"></p></div>';
 
   body += "</div></div>";
   body += '<div class="bottom-bar"><div class="bottom-inner">' +
     '<button type="button" id="btn-save" class="btn btn-cta btn-block" style="padding-top:0.875rem;padding-bottom:0.875rem">' +
-    (editing ? "変更を保存する" : "この釣果を保存する") + "</button>" +
+    (editing ? "変更を保存する" : "この記録を保存する") + "</button>" +
     '<p class="hint-xs" style="margin:0.5rem 0 0;text-align:center">記録はこの端末に保存されます。機種変更に備えて「バックアップ」から書き出しをしてください。</p>' +
     "</div></div>";
   appEl.innerHTML = body;
@@ -1330,6 +1517,10 @@ function renderForm(editing) {
             x.setAttribute("aria-pressed", on ? "true" : "false");
           });
         }
+        F.tideChart = data.tide ? {
+          date, portName: data.tide.portName, tideName: data.tide.tideName,
+          hourly: data.tide.hourly, floods: data.tide.floods, edds: data.tide.edds,
+        } : null;
         F.env = {
           tidePortName: data.tide ? data.tide.portName : "",
           tempC: data.weather ? data.weather.tempC : null,
@@ -1401,28 +1592,34 @@ function renderForm(editing) {
       state.catches.unshift(Object.assign({ localId: newLocalId() }, values, { updatedAt: nowIso }));
     }
     commitCatches();
-    rememberPlace(values.placeName, values.latitude, values.longitude);
+    if (values.placeName) rememberPlace(values.placeName, values.latitude, values.longitude);
     state.view = { kind: "list" };
     render();
-    showToast("釣果を保存しました");
+    showToast(values.fishName ? "釣果を保存しました" : "メモを保存しました");
   }
   $("btn-save").addEventListener("click", () => {
     const fishName = $("fish-name").value.trim();
     const placeName = $("place-name").value.trim();
+    const memoText = $("memo").value.trim();
+    const memoOnly = !fishName;
     const sizeStr = $("fish-size").value.trim();
     const weightStr = $("fish-weight").value.trim();
     let ok = true;
-    setErr("err-fish", ""); setErr("err-place", ""); setErr("err-size", ""); setErr("err-weight", "");
-    if (!fishName) { setErr("err-fish", "魚の名前を入力してください。"); ok = false; }
-    if (!placeName) { setErr("err-place", "釣り場を入力してください。"); ok = false; }
+    setErr("err-fish", ""); setErr("err-place", ""); setErr("err-size", ""); setErr("err-weight", ""); setErr("err-memo", "");
+    if (memoOnly && !memoText) {
+      setErr("err-fish", "魚の名前を入力するか、下のメモに内容を書いてください。メモだけでも保存できます。");
+      setErr("err-memo", "メモだけの記録にする場合は、ここにメモを書いてください。");
+      ok = false;
+    }
+    if (!memoOnly && !placeName) { setErr("err-place", "釣り場を入力してください。"); ok = false; }
     let size = null;
-    if (sizeStr !== "") {
+    if (!memoOnly && sizeStr !== "") {
       const n = Number(sizeStr);
       if (Number.isNaN(n) || n <= 0 || n > 500) { setErr("err-size", "サイズは500cmまでの正の数で入力してください。"); ok = false; }
       else size = Math.round(n * 10) / 10;
     }
     let weight = null;
-    if (weightStr !== "") {
+    if (!memoOnly && weightStr !== "") {
       const n = Number(weightStr);
       if (Number.isNaN(n) || !Number.isInteger(n) || n <= 0 || n > 500000) { setErr("err-weight", "重さは500,000gまでの整数で入力してください。"); ok = false; }
       else weight = n;
@@ -1440,7 +1637,8 @@ function renderForm(editing) {
     const parseGo = (s) => { if (!s) return null; const n = Number(s); return Number.isNaN(n) ? null : n; };
     const local = $("caught-at").value;
     const values = {
-      fishName, sizeCm: size, weightG: weight, count: F.count,
+      fishName, sizeCm: memoOnly ? null : size, weightG: memoOnly ? null : weight,
+      count: memoOnly ? 0 : F.count,
       caughtAtIso: local ? new Date(local).toISOString() : new Date().toISOString(),
       placeName,
       latitude: F.coords ? F.coords.lat : null,
@@ -1449,10 +1647,11 @@ function renderForm(editing) {
       tidePortName: F.env.tidePortName, tempC: F.env.tempC,
       windSpeedMs: F.env.windSpeedMs, windDirectionDeg: F.env.windDirectionDeg,
       waveHeightM: F.env.waveHeightM, waterTempC: F.env.waterTempC,
-      memo: $("memo").value.trim(),
+      memo: memoText,
       tackleRod: pickedName("rod"), tackleReel: pickedName("reel"), tackleLure: pickedName("lure"),
       tackleMainLineGo: parseGo(pickedName("mainLine")), tackleLeaderGo: parseGo(pickedName("leader")),
       photoDataUrl: F.photo,
+      tideChart: F.tideChart && local && F.tideChart.date === local.slice(0, 10) ? F.tideChart : null,
     };
     const recordValues = {
       fishName: values.fishName, sizeCm: values.sizeCm, weightG: values.weightG, count: values.count,
@@ -1462,9 +1661,9 @@ function renderForm(editing) {
       windDirectionDeg: values.windDirectionDeg, waveHeightM: values.waveHeightM, waterTempC: values.waterTempC,
       memo: values.memo, tackleRod: values.tackleRod, tackleReel: values.tackleReel, tackleLure: values.tackleLure,
       tackleMainLineGo: values.tackleMainLineGo, tackleLeaderGo: values.tackleLeaderGo,
-      photoDataUrl: values.photoDataUrl,
+      photoDataUrl: values.photoDataUrl, tideChart: values.tideChart,
     };
-    if (F.coords == null) {
+    if (!memoOnly && F.coords == null) {
       showModal(
         '<div class="modal-backdrop"><div class="modal-box" role="alertdialog" aria-modal="true" aria-labelledby="no-gps-title" aria-describedby="no-gps-desc">' +
         '<h3 id="no-gps-title">位置を設定しないまま保存しますか？</h3>' +
@@ -1812,6 +2011,9 @@ function openMapPicker(opts) {
       P.handle = window.MapHelpers.mountMap(mountEl, {
         center: { lat: P.center.lat, lng: P.center.lng },
         zoom: P.zoom,
+        /* 地名・道路名などの地図ラベルを日本語で表示する。
+           指定しないと英語表記（ローマ字）になるため、この日本語アプリでは明示する */
+        locale: "ja_JP",
         baseStyle: dark ? "dark" : "light",
         places: savedPlaces.map((p) => ({ label: p.name, lat: p.latitude, lng: p.longitude })),
       }, showFallback);
@@ -2410,7 +2612,8 @@ function renderBackup() {
     '<ul class="steps" style="list-style:disc">' +
     "<li>記録と写真は、この端末のブラウザ内に保存されます。オフラインでも記録・閲覧できます。</li>" +
     "<li>ブラウザのデータを削除すると記録も消えるため、ときどきバックアップの書き出しをおすすめします。</li>" +
-    "<li>潮汐・天気の自動取得と地図の表示だけは、インターネット接続が必要です。</li>" +
+    "<li>潮汐・天気の自動取得と地図の表示だけは、インターネット接続が必要です。過去の記録を開いたときも、その日のタイドグラフが表示されます（一度表示した分は記録に保存され、次回からはオフラインでも見られます）。</li>" +
+    "<li>同じ日の記録は、記録一覧で日ごとに1かたまりにまとめて表示されます。釣れなかった日は、魚の名前を空にしてメモだけの記録も残せます。</li>" +
     "</ul></div></section>";
 
   body += "</div>" + bottomTabsOnly();
