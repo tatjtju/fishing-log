@@ -438,6 +438,105 @@ const TACKLE_CATEGORY_DEFS = [
 ];
 const KEPT_PICK = "__kept__";
 
+/* ---------- current position (GPS) ----------
+   位置取得は3段階で試す。高精度（GPS）→低精度→watchPositionの順に、
+   失敗したら自動で次の方法に切り替える。許可エラーでも即座に諦めない。
+   高精度のみ・キャッシュ不可・短いタイムアウトだと、屋内や電波の
+   弱い釣り場では「前は取れたのに急に取れない」ことがあり、iPhoneの
+   Safariでは設定が「許可」でも1回目だけ拒否で返ることもあるため。 */
+function requestCurrentPosition(onSuccess, onError, onRetry) {
+  if (!("geolocation" in navigator)) { onError({ code: 0, codes: [0] }); return; }
+  let settled = false;
+  const codes = [];
+  const succeed = (pos) => {
+    if (settled) return;
+    settled = true;
+    onSuccess(pos);
+  };
+  const fail = (err) => {
+    if (settled) return;
+    settled = true;
+    const code = err && err.code ? err.code : 0;
+    onError({ code: code, codes: codes.slice(), message: err && err.message ? err.message : "" });
+  };
+  /* 段階1: 高精度（GPS）。段階2: Wi-Fiや携帯回線も使う低精度で、
+     少し古い位置情報も許して再試行する。許可エラー（code 1）でも
+     諦めずに次へ進む。iPhoneのSafariでは、設定が「許可」でも
+     1回目の取得だけ「許可されていません」で返ることがあるため。
+     段階3: watchPositionで最初の1点を待つ。getCurrentPositionが
+     失敗し続ける環境でも、こちらで取れることがある。 */
+  const stages = [
+    { watch: false, options: { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 } },
+    { watch: false, options: { enableHighAccuracy: false, timeout: 15000, maximumAge: 300000 } },
+    { watch: true, options: { enableHighAccuracy: false, timeout: 12000, maximumAge: 300000 } },
+  ];
+  const attempt = (index, lastErr) => {
+    if (settled) return;
+    if (index >= stages.length) { fail(lastErr); return; }
+    if (index > 0 && onRetry) onRetry();
+    const stage = stages[index];
+    const onStageError = (err) => {
+      if (settled) return;
+      codes.push(err && err.code ? err.code : 0);
+      attempt(index + 1, err);
+    };
+    try {
+      if (!stage.watch) {
+        navigator.geolocation.getCurrentPosition(succeed, onStageError, stage.options);
+        return;
+      }
+      let watchId = null;
+      let done = false;
+      const timer = window.setTimeout(() => {
+        if (done || settled) return;
+        done = true;
+        if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+        onStageError(lastErr && lastErr.code === 1 ? lastErr : { code: 3 });
+      }, 12000);
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          if (done) return;
+          done = true;
+          window.clearTimeout(timer);
+          navigator.geolocation.clearWatch(watchId);
+          succeed(pos);
+        },
+        (err) => {
+          if (done || settled) return;
+          done = true;
+          window.clearTimeout(timer);
+          navigator.geolocation.clearWatch(watchId);
+          onStageError(err);
+        },
+        stage.options
+      );
+    } catch (e) {
+      onStageError({ code: 0 });
+    }
+  };
+  attempt(0, null);
+}
+/* 位置取得の失敗理由を、原因ごとに分かる文面にする。
+   code 1 = 許可されていない / 2 = 位置を特定できない / 3 = タイムアウト */
+function locationErrorText(err, context) {
+  const code = err && err.code;
+  const detail = err && err.codes && err.codes.length
+    ? "（詳細コード：" + err.codes.join("→") + "）" : "";
+  if (code === 1) {
+    if (context === "map") {
+      return "位置情報の利用が許可されていません。端末の設定で許可するか、地図を動かしてタップで選んでください。" + detail;
+    }
+    return "位置情報の利用が許可されていません。設定が「許可」なのに出る場合は、下の「位置情報が許可できないときは」にある「設定は「許可」なのに、このアプリだけ取れないとき」の手順も試してください。「地図で選ぶ」で" +
+      (context === "place" ? "場所" : "釣り場") + "を指定することもできます。" + detail;
+  }
+  if (context === "map") {
+    return "現在地を取得できませんでした。GPSの信号が弱い場所では時間がかかることがあります。地図を動かしてタップで選ぶか、屋外で少し待ってもう一度お試しください。" + detail;
+  }
+  return "現在地を取得できませんでした。GPSの信号が弱い場所（屋内・屋根の下など）では失敗することがあります。屋外や窓際で、Wi-Fiをオンにしてもう一度「位置取得」を押すか、「地図で選ぶ」で" +
+    (context === "place" ? "場所" : "釣り場") +
+    "を指定してください。何度も失敗する場合は、下の「位置情報が許可できないときは」も確認してください。" + detail;
+}
+
 const CATCHES_KEY = "tsurika.shared.catches.v1";
 const PLACES_KEY = "tsurika.shared.places.v1";
 const TACKLE_ITEMS_KEY = "tsurika.shared.tackleItems.v1";
@@ -1469,22 +1568,17 @@ function renderForm(editing) {
       btn.innerHTML = icon("pin", 20) + "位置取得";
       msg.className = "msg-err"; msg.textContent = text; msg.style.display = "block";
     };
-    if (!("geolocation" in navigator)) { fail("この端末では位置情報を取得できませんでした。「地図で選ぶ」で釣り場を指定できます。"); return; }
     btn.disabled = true;
     btn.textContent = "現在地を取得中…";
     msg.style.display = "none";
-    navigator.geolocation.getCurrentPosition(
+    requestCurrentPosition(
       (pos) => {
         btn.disabled = false;
         btn.innerHTML = icon("pin", 20) + "位置取得";
         applyCoords(pos.coords.latitude, pos.coords.longitude, "gps");
       },
-      (err) => {
-        fail(err.code === 1
-          ? "位置情報の利用が許可されていません。下の「位置情報が許可できないときは」から設定方法や、ホーム画面からChromeで開く方法を確認するか、「地図で選ぶ」で釣り場を指定してください。"
-          : "現在地を取得できませんでした。電波の良い場所でもう一度お試しいただくか、「地図で選ぶ」で釣り場を指定してください。");
-      },
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+      (err) => { fail(locationErrorText(err, "record")); },
+      () => { btn.textContent = "取得中…もう一度試しています"; }
     );
   });
 
@@ -1728,6 +1822,43 @@ function chromeHomeGuideHtml() {
     "</div>";
   return h;
 }
+/* 前は取れたのに急に取れなくなった場合の確認手順。
+   許可は開き方（ホーム画面アイコン／Safari／Chrome）ごとに別々に
+   持たれるため、開き方が変わると「急に取れなくなった」ように見える。
+   屋内などGPS信号の弱い場所での失敗や、OS更新後の設定戻りも多い。 */
+function suddenFailureGuideHtml(platform) {
+  let h = '<div class="chrome-guide">' +
+    "<h4>前は取れたのに、急に取れなくなったとき</h4>" +
+    '<ol class="steps">' +
+    "<li>まず開き方を確認してください。ホーム画面のアイコン、Safari、Chrome（ショートカット含む）は、位置情報の許可も記録もそれぞれ別扱いです。前回うまく取得できたときと同じアイコン・同じ開き方で開いていますか？ 違う開き方だと、改めて許可が必要です。</li>" +
+    "<li>機内モードをオフにし、Wi-Fiをオンにしてください（Wi-Fiの電波も位置の特定に使われます）。屋内や屋根の下ではGPSが届かず失敗しやすいので、屋外や窓際でもう一度「位置取得」を押してみてください。</li>" +
+    "<li>アプリを一度完全に閉じて（画面下から上にスワイプして消す）開き直す、それでもダメなら端末を再起動してから試してください。</li>";
+  if (platform === "android") {
+    h += "<li>端末の「位置情報」がオンか、Chromeのサイト設定でこのページの「位置情報」が「許可」になっているかも、上の手順で確認してください。OSの更新後に設定が戻ることがあります。</li>";
+  } else {
+    h += "<li>上の手順で、「位置情報サービス」全体がオンか、「SafariのWebサイト」が「このAppの使用中のみ許可」＋「正確な位置」オンか、Safariの「位置情報」でこのサイトと「その他のWebサイト」が「許可」かを確認してください。iOSのアップデート後に設定が戻ることがあります。</li>" +
+      "<li>それでも「許可されていません」と出る場合は、Safariでこのページを直接開いて「位置取得」を押し、許可してから、ホーム画面のアイコンで開き直してみてください。アイコンを消して追加し直す方法もありますが、記録が消えることがあるので、その前に必ず「バックアップ」画面から書き出してください。</li>";
+  }
+  h += "</ol></div>";
+  return h;
+}
+/* 設定表示は「許可」なのに、このページだけ拒否される場合の復旧手順。
+   iPhone側に残った古い「拒否」の記録が設定表示と食い違うことがあり、
+   その場合はWebサイトデータごと消して許可を作り直すと直ることがある。
+   ただし記録（localStorage）も一緒に消えるため、バックアップが必須。 */
+function safariOnlyGuideHtml() {
+  const host = location.hostname ? esc(location.hostname) : "このサイト";
+  return '<div class="chrome-guide">' +
+    "<h4>設定は「許可」なのに、このアプリだけ取れないとき（Safari）</h4>" +
+    '<p class="hint" style="margin:0 0 0.5rem">Safariの他のサイトでは位置取得できるのに、このページだけ「許可されていません」になる場合は、iPhone側に残った古い「拒否」の記録が、設定画面の「許可」表示と食い違っていることがあります。次の順に試してください。</p>' +
+    '<ol class="steps">' +
+    "<li>Safariでこのページを開き、アドレス欄の「ぁあ」（ページメニュー）→「Webサイトの設定」→「位置情報」が「許可」になっているか確認してください。設定アプリの表示と違う場合は、こちらを「許可」に変えてページを再読み込みし、「位置取得」を押します。</li>" +
+    "<li>それでもダメな場合は、先に「バックアップ」画面からバックアップファイルを書き出してiCloud Driveなどに保存してください。次の手順で、このサイトの記録も一緒に消えます。ホーム画面のアイコンとSafariの両方に記録がある場合は、それぞれの開き方で書き出してください。</li>" +
+    "<li>iPhoneの「設定」→「アプリ」→「Safari」→「詳細」→「Webサイトデータ」を開き、一覧から「" + host + "」を選んで削除してください。これで許可の記録も作り直しになります。</li>" +
+    "<li>Safariのタブを閉じ、ホーム画面のアプリも一度完全に閉じてから開き直し、「位置取得」を押してください。確認が表示されたら「許可」を選びます。記録は、書き出したバックアップファイルを「バックアップ」画面から読み込むと戻ります。</li>" +
+    "<li>最終手段として、「設定」→「一般」→「転送またはiPhoneをリセット」→「リセット」→「位置情報とプライバシーをリセット」もあります。記録は消えませんが、すべてのアプリ・サイトの位置情報の許可が初期化され、次に使うときにそれぞれ確認が表示されます。</li>" +
+    "</ol></div>";
+}
 function locationGuideStepsHtml(platform) {
   if (platform === "android") {
     return '<ol class="steps">' +
@@ -1736,6 +1867,7 @@ function locationGuideStepsHtml(platform) {
       "<li>それでも出てこない場合は、端末の「設定」→「アプリ」→「Chrome」→「権限」→「位置情報」→「アプリの使用中のみ許可」にしてください。</li>" +
       "<li>画面を上から下にスワイプして出るクイック設定で、端末自体の「位置情報」がオンになっていることも確認してください。</li>" +
       "</ol>" +
+      suddenFailureGuideHtml("android") +
       '<p class="hint-xs" style="margin:0.5rem 0 0">許可できなくても大丈夫です。帰宅後に記録するときは「地図で選ぶ」で釣り場をタップすれば、潮汐・天気もその場所のものが自動で入ります。</p>';
   }
   return '<ol class="steps">' +
@@ -1745,6 +1877,8 @@ function locationGuideStepsHtml(platform) {
     "<li>Safariで開いている場合は、アドレスバー左のアイコン（「ぁあ」など）→「Webサイトの設定」→「位置情報」→「許可」でも変更できます。</li>" +
     "<li>それでも「許可されていません」と出る場合は、「設定」→「Safari」（新しいiOSでは「アプリ」→「Safari」）→「位置情報」で、このサイトと「その他のWebサイト」の両方を「許可」にしてみてください。設定を変えたら、アプリを一度完全に閉じて開き直してから「位置取得」を押します。</li>" +
     "</ol>" +
+    suddenFailureGuideHtml("ios") +
+    safariOnlyGuideHtml() +
     chromeHomeGuideHtml() +
     '<p class="hint-xs" style="margin:0.5rem 0 0">許可できなくても大丈夫です。帰宅後に記録するときは「地図で選ぶ」で釣り場をタップすれば、潮汐・天気もその場所のものが自動で入ります。</p>';
 }
@@ -2058,12 +2192,7 @@ function openMapPicker(opts) {
   $m("map-current").addEventListener("click", () => {
     const errEl = $m("map-error");
     errEl.style.display = "none";
-    if (!("geolocation" in navigator)) {
-      errEl.textContent = "この端末では現在地を取得できませんでした。地図を動かしてタップで選んでください。";
-      errEl.style.display = "block";
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
+    requestCurrentPosition(
       (pos) => {
         if (P.closed) return;
         P.center = { lat: pos.coords.latitude, lng: pos.coords.longitude };
@@ -2073,12 +2202,9 @@ function openMapPicker(opts) {
       },
       (err) => {
         if (P.closed) return;
-        errEl.textContent = err.code === 1
-          ? "位置情報の利用が許可されていません。端末の設定で許可するか、地図を動かしてタップで選んでください。"
-          : "現在地を取得できませんでした。地図を動かしてタップで選んでください。";
+        errEl.textContent = locationErrorText(err, "map");
         errEl.style.display = "block";
-      },
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+      }
     );
   });
 
@@ -2262,12 +2388,9 @@ function renderPlaces() {
   document.getElementById("place-loc-guide-link").addEventListener("click", openLocationGuide);
   document.getElementById("place-locate").addEventListener("click", () => {
     const btn = document.getElementById("place-locate");
-    if (!("geolocation" in navigator)) {
-      msg.className = "msg-err"; msg.textContent = "この端末では位置情報を取得できませんでした。「地図で選ぶ」で場所を指定できます。"; msg.style.display = "block";
-      return;
-    }
     btn.disabled = true; btn.textContent = "現在地を取得中…";
-    navigator.geolocation.getCurrentPosition(
+    msg.style.display = "none";
+    requestCurrentPosition(
       (pos) => {
         btn.disabled = false;
         btn.innerHTML = icon("pin", 20) + "位置取得";
@@ -2277,11 +2400,9 @@ function renderPlaces() {
         btn.disabled = false;
         btn.innerHTML = icon("pin", 20) + "位置取得";
         msg.className = "msg-err"; msg.style.display = "block";
-        msg.textContent = err.code === 1
-          ? "位置情報の利用が許可されていません。下の「位置情報が許可できないときは」から設定方法や、ホーム画面からChromeで開く方法を確認するか、「地図で選ぶ」で場所を指定してください。"
-          : "現在地を取得できませんでした。電波の良い場所でもう一度お試しいただくか、「地図で選ぶ」で場所を指定してください。";
+        msg.textContent = locationErrorText(err, "place");
       },
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+      () => { btn.textContent = "取得中…もう一度試しています"; }
     );
   });
   document.getElementById("place-add").addEventListener("click", () => {
@@ -2723,7 +2844,11 @@ window.addEventListener("appinstalled", () => {
 });
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    try { navigator.serviceWorker.register("sw.js").catch(() => {}); } catch (e) { /* unsupported context */ }
+    try {
+      navigator.serviceWorker.register("sw.js", { updateViaCache: "none" })
+        .then((reg) => { if (reg && reg.update) reg.update().catch(() => {}); })
+        .catch(() => {});
+    } catch (e) { /* unsupported context */ }
   });
 }
 loadAll();
