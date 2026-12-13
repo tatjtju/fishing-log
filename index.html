@@ -295,6 +295,27 @@
       .row-item .row-main { min-width: 0; flex: 1; }
       .row-actions { margin-top: 0.5rem; display: flex; gap: 0.5rem; }
       .row-actions .btn { flex: 1; font-size: 0.875rem; padding: 0.5rem 0.75rem; }
+      .row-actions .btn-move { flex: 0.7; padding-left: 0.25rem; padding-right: 0.25rem; white-space: nowrap; }
+      .row-actions .btn-move:disabled { opacity: 0.35; }
+
+      /* タックルの並び替え（ドラッグ用つまみ） */
+      .drag-handle {
+        display: flex; align-items: center; justify-content: center;
+        width: 2rem; margin: -0.25rem 0 -0.25rem -0.625rem; border-radius: 10px;
+        color: var(--dim); cursor: grab; touch-action: none; flex-shrink: 0;
+        user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+      }
+      .drag-handle:active { cursor: grabbing; }
+      .drag-handle svg { width: 1.25rem; height: 1.25rem; }
+      .row-list.drag-active { user-select: none; -webkit-user-select: none; }
+      .row-list.drag-active .row-item { transition: transform 0.18s ease; }
+      .row-item.dragging {
+        position: relative; z-index: 5; transition: none;
+        box-shadow: 0 10px 24px rgba(0,0,0,0.22); border-color: var(--accent);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .row-list.drag-active .row-item { transition: none; }
+      }
 
       /* guide / backup */
       .guide-section { margin-bottom: 1.5rem; }
@@ -663,6 +684,9 @@ const ICON_PATHS = {
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   note: '<path d="M6 3.5h8.5L19 8v12.5H6z"/><path d="M14.5 3.5V8H19"/><path d="M9 12.5h6M9 16h6"/>',
   target: '<circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/>',
+  grip: '<circle cx="9" cy="6" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.1" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.1" fill="currentColor" stroke="none"/>',
+  chevUp: '<path d="M6 14.5L12 8.5l6 6"/>',
+  chevDown: '<path d="M6 9.5L12 15.5l6-6"/>',
 };
 function icon(name, size) {
   const s = size || 20;
@@ -2456,18 +2480,35 @@ function renderTackles() {
     body += '<p class="empty-box" style="padding:2rem 1rem;font-size:0.875rem;color:var(--dim)">' +
       esc(tackleCategoryLabel(cat)) + "はまだ登録されていません。下のフォームから追加してください。</p>";
   } else {
+    const canReorder = items.length > 1;
+    if (canReorder) {
+      body += '<p class="hint-xs" style="margin:0 0 0.5rem">左のつまみを上下にドラッグ、または「上へ」「下へ」ボタンで並び替えできます。釣果を記録するときの選択肢も、この順に表示されます。</p>';
+    }
     body += '<ul class="row-list">';
-    for (const item of items) {
-      body += '<li class="row-item"><div class="row-top"><div class="row-main">' +
-        '<p style="margin:0;font-weight:600">' + esc(tackleItemLabel(item)) + "</p>" +
+    items.forEach((item, idx) => {
+      const label = tackleItemLabel(item);
+      body += '<li class="row-item" data-tackle-row="' + esc(item.localId) + '"><div class="row-top">' +
+        (canReorder
+          ? '<span class="drag-handle" data-drag="' + esc(item.localId) + '" aria-hidden="true" title="ドラッグして並び替え">' + icon("grip", 20) + "</span>"
+          : "") +
+        '<div class="row-main">' +
+        '<p style="margin:0;font-weight:600">' + esc(label) + "</p>" +
         '<p class="tnum hint-xs" style="margin:0.125rem 0 0">' + usedCount(item) + "件の記録で使用</p></div></div>" +
         '<div class="row-actions">' +
+        (canReorder
+          ? '<button type="button" class="btn btn-outline btn-move" data-move-up="' + esc(item.localId) + '"' +
+            (idx === 0 ? " disabled" : "") +
+            ' aria-label="「' + esc(label) + '」を上へ移動（現在' + (idx + 1) + "／" + items.length + '番目）">' + icon("chevUp", 16) + "上へ</button>" +
+            '<button type="button" class="btn btn-outline btn-move" data-move-down="' + esc(item.localId) + '"' +
+            (idx === items.length - 1 ? " disabled" : "") +
+            ' aria-label="「' + esc(label) + '」を下へ移動（現在' + (idx + 1) + "／" + items.length + '番目）">' + icon("chevDown", 16) + "下へ</button>"
+          : "") +
         '<button type="button" class="btn btn-outline" data-edit="' + esc(item.localId) + '">編集</button>' +
         (tacklesUi.confirmDeleteId === item.localId
           ? '<button type="button" class="btn btn-danger" data-del-confirm="' + esc(item.localId) + '">本当に削除する</button>'
           : '<button type="button" class="btn btn-danger-ghost" data-del="' + esc(item.localId) + '">削除</button>') +
         "</div></li>";
-    }
+    });
     body += "</ul>";
   }
   body += '<div class="card" style="margin-top:1.5rem;padding:1rem">' +
@@ -2485,6 +2526,101 @@ function renderTackles() {
   appEl.innerHTML = body;
   wireTabBar(appEl);
 
+  /* --- 並び替え ---
+     state.tackleItems の並び順そのものが表示順になる（記録画面の選択肢も同じ順）。
+     同じ項目の中で入れ替えた結果をそのまま保存するので、バックアップにも順序が残る。 */
+  function rerenderKeepingInput() {
+    const input = document.getElementById("tackle-item-name");
+    const typed = input ? input.value : "";
+    render();
+    const next = document.getElementById("tackle-item-name");
+    if (next && typed) next.value = typed;
+  }
+  function applyTackleOrder(orderedIds) {
+    /* orderedIds: この項目の新しい並び順（localId）。他項目の位置は変えない */
+    const byId = new Map(state.tackleItems.map((i) => [i.localId, i]));
+    const queue = orderedIds.map((id) => byId.get(id)).filter(Boolean);
+    let q = 0;
+    state.tackleItems = state.tackleItems.map((i) =>
+      i.category === cat && q < queue.length ? queue[q++] : i);
+    commitTackleItems();
+  }
+  function moveTackle(id, dir) {
+    const ids = items.map((i) => i.localId);
+    const idx = ids.indexOf(id);
+    const to = idx + dir;
+    if (idx < 0 || to < 0 || to >= ids.length) return;
+    ids.splice(idx, 1);
+    ids.splice(to, 0, id);
+    applyTackleOrder(ids);
+    rerenderKeepingInput();
+    /* キーボード操作でも続けられるよう、同じボタンへフォーカスを戻す
+       （端に着いて押せなくなった場合は反対向きのボタンへ） */
+    const wanted = appEl.querySelector("[data-move-" + (dir < 0 ? "up" : "down") + '="' + id + '"]');
+    const fallback = appEl.querySelector("[data-move-" + (dir < 0 ? "down" : "up") + '="' + id + '"]');
+    const focusTarget = wanted && !wanted.disabled ? wanted : fallback;
+    if (focusTarget && !focusTarget.disabled) focusTarget.focus();
+  }
+  appEl.querySelectorAll("[data-move-up]").forEach((b) => {
+    b.addEventListener("click", () => moveTackle(b.getAttribute("data-move-up"), -1));
+  });
+  appEl.querySelectorAll("[data-move-down]").forEach((b) => {
+    b.addEventListener("click", () => moveTackle(b.getAttribute("data-move-down"), 1));
+  });
+  /* つまみのドラッグ。指に追従させ、他の行は空いた場所へずらして見せる。
+     離した位置で確定し、保存する。 */
+  appEl.querySelectorAll("[data-drag]").forEach((handle) => {
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const row = handle.closest("[data-tackle-row]");
+      if (!row || !row.parentElement) return;
+      const listEl = row.parentElement;
+      const rows = Array.from(listEl.querySelectorAll("[data-tackle-row]"));
+      const startIndex = rows.indexOf(row);
+      if (startIndex < 0 || rows.length < 2) return;
+      e.preventDefault();
+      const startY = e.clientY;
+      const rowHeight = row.offsetHeight;
+      const gap = parseFloat(window.getComputedStyle(listEl).rowGap) || 0;
+      const tops = rows.map((r) => r.offsetTop);
+      const mids = rows.map((r, i) => tops[i] + r.offsetHeight / 2);
+      let targetIndex = startIndex;
+      row.classList.add("dragging");
+      listEl.classList.add("drag-active");
+      try { handle.setPointerCapture(e.pointerId); } catch (err) { /* 古いブラウザ向け */ }
+      const onMove = (ev) => {
+        const dy = ev.clientY - startY;
+        row.style.transform = "translateY(" + dy + "px)";
+        const center = mids[startIndex] + dy;
+        targetIndex = rows.filter((r, i) => i !== startIndex && mids[i] < center).length;
+        rows.forEach((r, i) => {
+          if (i === startIndex) return;
+          let shift = 0;
+          if (startIndex < targetIndex && i > startIndex && i <= targetIndex) shift = -(rowHeight + gap);
+          else if (targetIndex < startIndex && i >= targetIndex && i < startIndex) shift = rowHeight + gap;
+          r.style.transform = shift ? "translateY(" + shift + "px)" : "";
+        });
+      };
+      const onEnd = () => {
+        handle.removeEventListener("pointermove", onMove);
+        handle.removeEventListener("pointerup", onEnd);
+        handle.removeEventListener("pointercancel", onEnd);
+        row.classList.remove("dragging");
+        listEl.classList.remove("drag-active");
+        rows.forEach((r) => { r.style.transform = ""; });
+        if (targetIndex === startIndex) return;
+        const ids = items.map((i) => i.localId);
+        const movedId = ids.splice(startIndex, 1)[0];
+        ids.splice(targetIndex, 0, movedId);
+        applyTackleOrder(ids);
+        rerenderKeepingInput();
+        showToast("並び順を変更しました");
+      };
+      handle.addEventListener("pointermove", onMove);
+      handle.addEventListener("pointerup", onEnd);
+      handle.addEventListener("pointercancel", onEnd);
+    });
+  });
   appEl.querySelectorAll("[data-cat]").forEach((b) => {
     b.addEventListener("click", () => {
       tacklesUi.category = b.getAttribute("data-cat");
@@ -2801,6 +2937,104 @@ function renderBackup() {
     });
   }
 }
+
+/* ---------- 左端スワイプでホーム（記録一覧）へ戻る ----------
+   記録の入力・編集、釣り場、タックル、バックアップ、記録の詳細など、
+   ホーム以外の画面で画面左端から右へスワイプするとホームに戻る。
+   指に追従して画面が滑り、途中で離せば元の画面に戻る。
+   地図・確認ダイアログ・位置情報ガイドが開いている間は働かない
+   （地図のドラッグやダイアログ操作を邪魔しないため）。 */
+const EDGE_SWIPE_ZONE_PX = 28;
+let edgeSwipe = null;
+let swipeBarShift = 0;
+function swipeSheetEls() { return [statusEl, alertEl, appEl]; }
+function setSwipeTransform(dx, transition) {
+  for (const el of swipeSheetEls()) {
+    el.style.transition = transition || "none";
+    el.style.transform = dx ? "translateX(" + dx + "px)" : "";
+  }
+  appEl.style.background = dx ? "var(--bg)" : "";
+  appEl.style.minHeight = dx ? "100dvh" : "";
+  appEl.style.boxShadow = dx ? "-14px 0 28px rgba(0,0,0,0.20)" : "";
+  /* transform が付くと下部バー（position:fixed）の基準が画面ではなく
+     appEl になって下へずれてしまうため、スワイプ中だけ位置を補正する */
+  const bar = appEl.querySelector(".bottom-bar");
+  if (bar) bar.style.transform = dx && swipeBarShift ? "translateY(" + swipeBarShift + "px)" : "";
+}
+function clearSwipeStyles() {
+  swipeBarShift = 0;
+  setSwipeTransform(0, "");
+}
+function goHome() {
+  tacklesUi.editingId = null;
+  tacklesUi.confirmDeleteId = null;
+  state.view = { kind: "list" };
+  render();
+  window.scrollTo(0, 0);
+}
+document.addEventListener("touchstart", (e) => {
+  if (edgeSwipe) { /* 2本目の指が触れたら中止して元に戻す */
+    edgeSwipe = null;
+    clearSwipeStyles();
+    return;
+  }
+  if (state.view.kind === "list") return; /* すでにホーム */
+  if (modalEl.innerHTML) return; /* ダイアログ・地図が開いている */
+  if (e.touches.length !== 1) return;
+  const t = e.touches[0];
+  if (t.clientX > EDGE_SWIPE_ZONE_PX) return;
+  edgeSwipe = {
+    startX: t.clientX, startY: t.clientY, dx: 0,
+    locked: false, startedAt: Date.now(),
+  };
+}, { passive: true });
+document.addEventListener("touchmove", (e) => {
+  if (!edgeSwipe || e.touches.length !== 1) return;
+  const t = e.touches[0];
+  const dx = t.clientX - edgeSwipe.startX;
+  const dy = t.clientY - edgeSwipe.startY;
+  if (!edgeSwipe.locked) {
+    if (Math.abs(dy) > 12 && Math.abs(dy) >= Math.abs(dx)) {
+      edgeSwipe = null; /* 縦スクロールとして扱う */
+      return;
+    }
+    if (dx > 12 && dx > Math.abs(dy)) {
+      edgeSwipe.locked = true;
+      appEl.style.minHeight = "100dvh";
+      swipeBarShift = (window.scrollY + window.innerHeight) -
+        (appEl.offsetTop + appEl.offsetHeight);
+    } else return;
+  }
+  edgeSwipe.dx = Math.max(0, dx);
+  e.preventDefault(); /* 横スワイプ中は画面スクロールを止める */
+  setSwipeTransform(edgeSwipe.dx, "none");
+}, { passive: false });
+function endEdgeSwipe() {
+  if (!edgeSwipe) return;
+  const swipe = edgeSwipe;
+  edgeSwipe = null;
+  if (!swipe.locked) { clearSwipeStyles(); return; }
+  const threshold = Math.min(110, window.innerWidth * 0.28);
+  const flick = Date.now() - swipe.startedAt < 280 && swipe.dx > 48;
+  const reduceMotion = window.matchMedia &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (swipe.dx >= threshold || flick) {
+    if (reduceMotion) { clearSwipeStyles(); goHome(); return; }
+    setSwipeTransform(window.innerWidth, "transform 0.22s ease-out");
+    window.setTimeout(() => { clearSwipeStyles(); goHome(); }, 230);
+  } else if (reduceMotion) {
+    clearSwipeStyles();
+  } else {
+    /* 背景・影・下部バーの補正は残したまま、位置だけ滑らかに戻す */
+    for (const el of swipeSheetEls()) {
+      el.style.transition = "transform 0.2s ease-out";
+      el.style.transform = "translateX(0px)";
+    }
+    window.setTimeout(clearSwipeStyles, 210);
+  }
+}
+document.addEventListener("touchend", endEdgeSwipe, { passive: true });
+document.addEventListener("touchcancel", endEdgeSwipe, { passive: true });
 
 /* ---------- render dispatch ---------- */
 function render() {
