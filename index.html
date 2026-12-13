@@ -338,6 +338,24 @@
         text-align: center;
       }
 
+      /* スワイプ中にのぞく移動先（隣のホーム画面／記録一覧） */
+      .swipe-peek {
+        position: fixed; inset: 0; z-index: 0; overflow: hidden;
+        background: var(--surface-alt); pointer-events: none;
+      }
+      .swipe-peek-inner {
+        position: absolute; top: 50%; width: 6.5rem;
+        display: flex; flex-direction: column; align-items: center; gap: 0.5rem;
+        color: var(--accent); font-size: 0.9375rem; font-weight: 700; text-align: center;
+      }
+      .swipe-peek.prev .swipe-peek-inner { left: 1rem; }
+      .swipe-peek.next .swipe-peek-inner { right: 1rem; }
+      .swipe-peek-badge {
+        display: flex; width: 3.5rem; height: 3.5rem; border-radius: 999px;
+        background: var(--surface); align-items: center; justify-content: center;
+      }
+      .swipe-peek-badge svg { width: 1.75rem; height: 1.75rem; }
+
       /* location buttons + guide link */
       .btn-row { display: flex; gap: 0.5rem; }
       .btn-row .btn { flex: 1; min-width: 0; white-space: nowrap; padding-left: 0.5rem; padding-right: 0.5rem; }
@@ -2876,6 +2894,7 @@ function renderBackup() {
     "<li>ブラウザのデータを削除すると記録も消えるため、ときどきバックアップの書き出しをおすすめします。</li>" +
     "<li>潮汐・天気の自動取得と地図の表示だけは、インターネット接続が必要です。過去の記録を開いたときも、その日のタイドグラフが表示されます（一度表示した分は記録に保存され、次回からはオフラインでも見られます）。</li>" +
     "<li>同じ日の記録は、記録一覧で日ごとに1かたまりにまとめて表示されます。釣れなかった日は、魚の名前を空にしてメモだけの記録も残せます。</li>" +
+    "<li>「記録一覧」「釣り場」「タックル」「バックアップ」の画面は、左右にスワイプすると隣の画面へ移動できます。「釣果・メモを記録する」画面では、画面左端から右へスワイプすると記録一覧に戻ります。</li>" +
     "</ul></div></section>";
 
   body += "</div>" + bottomTabsOnly();
@@ -2938,103 +2957,223 @@ function renderBackup() {
   }
 }
 
-/* ---------- 左端スワイプでホーム（記録一覧）へ戻る ----------
-   記録の入力・編集、釣り場、タックル、バックアップ、記録の詳細など、
-   ホーム以外の画面で画面左端から右へスワイプするとホームに戻る。
-   指に追従して画面が滑り、途中で離せば元の画面に戻る。
-   地図・確認ダイアログ・位置情報ガイドが開いている間は働かない
-   （地図のドラッグやダイアログ操作を邪魔しないため）。 */
+/* ---------- スワイプで画面移動 ----------
+   「記録一覧」「釣り場」「タックル」「バックアップ」はそれぞれホーム画面で、
+   左右スワイプで隣のホーム画面へ移動する（右へスワイプ＝ひとつ左の画面、
+   左へスワイプ＝ひとつ右の画面。両端ではそれ以上進まず、抵抗感のある
+   動きで元の画面に戻る）。
+   左端からの右スワイプで戻るのは「釣果・メモを記録する」画面だけで、
+   記録一覧へ戻る。記録の詳細・編集画面ではスワイプ移動しない。
+   指に追従して画面が滑り、移動先の名前がのぞく。途中で離せば元の画面に戻る。
+   地図・確認ダイアログ・位置情報ガイドが開いている間や、入力欄・
+   タックルの並び替えつまみから始めたタッチでは働かない。 */
 const EDGE_SWIPE_ZONE_PX = 28;
-let edgeSwipe = null;
+let pageSwipe = null;
 let swipeBarShift = 0;
+let swipePeekEl = null;
+let swipeAnimating = false;
+let swipeShadowDir = 1;
+let suppressClickUntil = 0;
+/* ホーム画面ごとのスクロール位置。スワイプで行き来しても続きから見られる */
+const homeScroll = {};
+window.addEventListener("scroll", () => {
+  if (TABS.some((t) => t.kind === state.view.kind)) {
+    homeScroll[state.view.kind] = window.scrollY;
+  }
+}, { passive: true });
+/* スワイプ直後に指の下のボタンが押されたことにならないようにする */
+document.addEventListener("click", (e) => {
+  if (Date.now() < suppressClickUntil) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
 function swipeSheetEls() { return [statusEl, alertEl, appEl]; }
 function setSwipeTransform(dx, transition) {
+  if (dx) swipeShadowDir = dx > 0 ? 1 : -1;
   for (const el of swipeSheetEls()) {
     el.style.transition = transition || "none";
-    el.style.transform = dx ? "translateX(" + dx + "px)" : "";
+    el.style.transform = dx ? "translateX(" + dx + "px)"
+      : (transition ? "translateX(0px)" : "");
+    el.style.position = dx || transition ? "relative" : "";
+    el.style.zIndex = dx || transition ? "1" : "";
   }
-  appEl.style.background = dx ? "var(--bg)" : "";
-  appEl.style.minHeight = dx ? "100dvh" : "";
-  appEl.style.boxShadow = dx ? "-14px 0 28px rgba(0,0,0,0.20)" : "";
+  if (dx || transition) {
+    appEl.style.background = "var(--bg)";
+    appEl.style.minHeight = "100dvh";
+    appEl.style.boxShadow = (swipeShadowDir > 0 ? "-14px" : "14px") +
+      " 0 28px rgba(0,0,0,0.20)";
+  } else {
+    appEl.style.background = "";
+    appEl.style.minHeight = "";
+    appEl.style.boxShadow = "";
+  }
   /* transform が付くと下部バー（position:fixed）の基準が画面ではなく
-     appEl になって下へずれてしまうため、スワイプ中だけ位置を補正する */
+     appEl になって下へずれてしまうため、スワイプ中だけ位置を補正する。
+     戻るアニメーション中（dx=0でtransitionあり）は補正を残す */
   const bar = appEl.querySelector(".bottom-bar");
-  if (bar) bar.style.transform = dx && swipeBarShift ? "translateY(" + swipeBarShift + "px)" : "";
+  if (bar && dx) {
+    bar.style.transform = swipeBarShift ? "translateY(" + swipeBarShift + "px)" : "";
+  } else if (bar && !transition) {
+    bar.style.transform = "";
+  }
+}
+function removeSwipePeek() {
+  if (swipePeekEl) { swipePeekEl.remove(); swipePeekEl = null; }
 }
 function clearSwipeStyles() {
   swipeBarShift = 0;
+  swipeAnimating = false;
+  removeSwipePeek();
   setSwipeTransform(0, "");
 }
-function goHome() {
-  tacklesUi.editingId = null;
-  tacklesUi.confirmDeleteId = null;
-  state.view = { kind: "list" };
+function swipeTargetKind(swipe, dx) {
+  if (swipe.mode === "form") return dx > 0 ? "list" : null;
+  const idx = TABS.findIndex((t) => t.kind === swipe.fromKind);
+  if (idx < 0) return null;
+  if (dx > 0) return idx > 0 ? TABS[idx - 1].kind : null;
+  if (dx < 0) return idx < TABS.length - 1 ? TABS[idx + 1].kind : null;
+  return null;
+}
+function updateSwipePeek(targetKind, dx) {
+  if (!targetKind) { removeSwipePeek(); return; }
+  const tab = TABS.find((t) => t.kind === targetKind);
+  if (!tab) { removeSwipePeek(); return; }
+  if (!swipePeekEl) {
+    swipePeekEl = document.createElement("div");
+    swipePeekEl.setAttribute("aria-hidden", "true");
+    document.body.appendChild(swipePeekEl);
+  }
+  if (swipePeekEl.dataset.kind !== targetKind) {
+    swipePeekEl.dataset.kind = targetKind;
+    swipePeekEl.innerHTML = '<div class="swipe-peek-inner">' +
+      '<span class="swipe-peek-badge">' + icon(tab.iconName, 28) + "</span>" +
+      "<span>" + esc(tab.label) + "</span></div>";
+  }
+  swipePeekEl.className = "swipe-peek " + (dx > 0 ? "prev" : "next");
+  const progress = Math.min(1, Math.abs(dx) / 150);
+  swipePeekEl.style.opacity = String(0.35 + 0.65 * progress);
+  const inner = swipePeekEl.firstElementChild;
+  if (inner) {
+    inner.style.transform = "translateY(-50%) scale(" + (0.92 + 0.08 * progress) + ")";
+  }
+}
+function navigateSwipeTarget(kind) {
+  state.view = { kind: kind };
   render();
-  window.scrollTo(0, 0);
+  window.scrollTo(0, homeScroll[kind] || 0);
 }
 document.addEventListener("touchstart", (e) => {
-  if (edgeSwipe) { /* 2本目の指が触れたら中止して元に戻す */
-    edgeSwipe = null;
+  if (swipeAnimating) return;
+  if (pageSwipe) { /* 2本目の指が触れたら中止して元に戻す */
+    pageSwipe = null;
     clearSwipeStyles();
     return;
   }
-  if (state.view.kind === "list") return; /* すでにホーム */
   if (modalEl.innerHTML) return; /* ダイアログ・地図が開いている */
   if (e.touches.length !== 1) return;
   const t = e.touches[0];
-  if (t.clientX > EDGE_SWIPE_ZONE_PX) return;
-  edgeSwipe = {
-    startX: t.clientX, startY: t.clientY, dx: 0,
-    locked: false, startedAt: Date.now(),
+  const kind = state.view.kind;
+  const base = {
+    fromKind: kind, startX: t.clientX, startY: t.clientY, dx: 0,
+    locked: false, startedAt: Date.now(), targetKind: null,
+    points: [{ x: t.clientX, t: Date.now() }],
   };
-}, { passive: true });
-document.addEventListener("touchmove", (e) => {
-  if (!edgeSwipe || e.touches.length !== 1) return;
-  const t = e.touches[0];
-  const dx = t.clientX - edgeSwipe.startX;
-  const dy = t.clientY - edgeSwipe.startY;
-  if (!edgeSwipe.locked) {
-    if (Math.abs(dy) > 12 && Math.abs(dy) >= Math.abs(dx)) {
-      edgeSwipe = null; /* 縦スクロールとして扱う */
+  if (TABS.some((tab) => tab.kind === kind)) {
+    /* 入力欄や並び替えつまみから始めたタッチは、その操作を優先する */
+    const target = e.target;
+    if (target && target.closest &&
+        target.closest("input, textarea, select, .drag-handle, .map-overlay, [contenteditable]")) {
       return;
     }
-    if (dx > 12 && dx > Math.abs(dy)) {
-      edgeSwipe.locked = true;
+    pageSwipe = Object.assign(base, { mode: "tab" });
+  } else if (kind === "form" && !state.view.editingId) {
+    /* 「釣果・メモを記録する」画面だけ、左端からの右スワイプで戻る */
+    if (t.clientX > EDGE_SWIPE_ZONE_PX) return;
+    pageSwipe = Object.assign(base, { mode: "form" });
+  }
+}, { passive: true });
+document.addEventListener("touchmove", (e) => {
+  if (!pageSwipe || e.touches.length !== 1) return;
+  const t = e.touches[0];
+  const dxRaw = t.clientX - pageSwipe.startX;
+  const dy = t.clientY - pageSwipe.startY;
+  const now = Date.now();
+  pageSwipe.points.push({ x: t.clientX, t: now });
+  while (pageSwipe.points.length > 2 && now - pageSwipe.points[0].t > 160) {
+    pageSwipe.points.shift();
+  }
+  if (!pageSwipe.locked) {
+    if (Math.abs(dy) > 12 && Math.abs(dy) >= Math.abs(dxRaw)) {
+      pageSwipe = null; /* 縦スクロールとして扱う */
+      return;
+    }
+    if (pageSwipe.mode === "form" && dxRaw < -12) {
+      pageSwipe = null; /* 記録画面では左スワイプでは戻らない */
+      return;
+    }
+    if (Math.abs(dxRaw) > 12 && Math.abs(dxRaw) > Math.abs(dy)) {
+      pageSwipe.locked = true;
       appEl.style.minHeight = "100dvh";
       swipeBarShift = (window.scrollY + window.innerHeight) -
         (appEl.offsetTop + appEl.offsetHeight);
     } else return;
   }
-  edgeSwipe.dx = Math.max(0, dx);
+  const targetKind = swipeTargetKind(pageSwipe, dxRaw);
+  pageSwipe.targetKind = targetKind;
+  /* 移動先がない端では、指の動きより小さく滑らせて抵抗感を出す */
+  pageSwipe.dx = targetKind
+    ? Math.max(-window.innerWidth, Math.min(window.innerWidth, dxRaw))
+    : dxRaw * 0.35;
   e.preventDefault(); /* 横スワイプ中は画面スクロールを止める */
-  setSwipeTransform(edgeSwipe.dx, "none");
+  updateSwipePeek(targetKind, pageSwipe.dx);
+  setSwipeTransform(pageSwipe.dx, "none");
 }, { passive: false });
-function endEdgeSwipe() {
-  if (!edgeSwipe) return;
-  const swipe = edgeSwipe;
-  edgeSwipe = null;
+function endPageSwipe(e) {
+  if (!pageSwipe) return;
+  const swipe = pageSwipe;
+  pageSwipe = null;
   if (!swipe.locked) { clearSwipeStyles(); return; }
+  suppressClickUntil = Date.now() + 300;
+  const endTouch = e && e.changedTouches && e.changedTouches[0];
+  const endX = endTouch ? endTouch.clientX : swipe.startX + swipe.dx;
+  const now = Date.now();
+  const recent = swipe.points.filter((p) => now - p.t <= 140);
+  const first = recent[0];
+  const velocity = first && now > first.t ? (endX - first.x) / (now - first.t) : 0;
+  const targetKind = swipe.targetKind || swipeTargetKind(swipe, swipe.dx);
   const threshold = Math.min(110, window.innerWidth * 0.28);
-  const flick = Date.now() - swipe.startedAt < 280 && swipe.dx > 48;
+  const flick = Math.abs(velocity) > 0.5 && Math.abs(swipe.dx) > 32 &&
+    Math.sign(velocity) === Math.sign(swipe.dx);
+  const quick = now - swipe.startedAt < 280 && Math.abs(swipe.dx) > 48;
   const reduceMotion = window.matchMedia &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (swipe.dx >= threshold || flick) {
-    if (reduceMotion) { clearSwipeStyles(); goHome(); return; }
-    setSwipeTransform(window.innerWidth, "transform 0.22s ease-out");
-    window.setTimeout(() => { clearSwipeStyles(); goHome(); }, 230);
+  if (targetKind && (Math.abs(swipe.dx) >= threshold || flick || quick)) {
+    if (reduceMotion) {
+      clearSwipeStyles();
+      navigateSwipeTarget(targetKind);
+      return;
+    }
+    swipeAnimating = true;
+    const dir = swipe.dx > 0 ? 1 : -1;
+    updateSwipePeek(targetKind, dir * window.innerWidth);
+    setSwipeTransform(dir * window.innerWidth, "transform 0.22s ease-out");
+    window.setTimeout(() => {
+      const stillThere = state.view.kind === swipe.fromKind;
+      clearSwipeStyles();
+      if (stillThere) navigateSwipeTarget(targetKind);
+    }, 230);
   } else if (reduceMotion) {
     clearSwipeStyles();
   } else {
     /* 背景・影・下部バーの補正は残したまま、位置だけ滑らかに戻す */
-    for (const el of swipeSheetEls()) {
-      el.style.transition = "transform 0.2s ease-out";
-      el.style.transform = "translateX(0px)";
-    }
+    swipeAnimating = true;
+    setSwipeTransform(0, "transform 0.2s ease-out");
     window.setTimeout(clearSwipeStyles, 210);
   }
 }
-document.addEventListener("touchend", endEdgeSwipe, { passive: true });
-document.addEventListener("touchcancel", endEdgeSwipe, { passive: true });
+document.addEventListener("touchend", endPageSwipe, { passive: true });
+document.addEventListener("touchcancel", endPageSwipe, { passive: true });
 
 /* ---------- render dispatch ---------- */
 function render() {
