@@ -2424,12 +2424,17 @@ function openMapPicker(opts) {
 }
 
 /* ---------- places view ---------- */
+const placesUi = { editingName: null, confirmDeleteName: null };
 function renderPlaces() {
   const list = visibleCatches();
   const countFor = (name) => list.filter((c) => c.placeName === name).length;
+  const editingPlace = placesUi.editingName
+    ? state.places.find((p) => p.name === placesUi.editingName) || null
+    : null;
+  if (placesUi.editingName && !editingPlace) placesUi.editingName = null;
   let body = '<div class="wrap" style="padding-bottom:7rem">';
   body += '<h2 style="margin:0;padding:1rem 0;font-size:1.25rem;font-weight:700">釣り場リスト</h2>';
-  body += '<p class="hint" style="margin:0 0 1rem">記録を保存すると釣り場は自動でここに追加されます。「位置取得」を押したときは、座標のある釣り場の中から現在地に一番近いものが自動で選ばれます。帰宅後などは、下の登録フォームの「地図で選ぶ」で場所を指定しておくこともできます。</p>';
+  body += '<p class="hint" style="margin:0 0 1rem">記録を保存すると釣り場は自動でここに追加されます。「位置取得」を押したときは、座標のある釣り場の中から現在地に一番近いものが自動で選ばれます。帰宅後などは、下の登録フォームの「地図で選ぶ」で場所を指定しておくこともできます。登録した釣り場は「編集」で名前や座標を直したり、「削除」で消したりできます（削除しても過去の記録は消えません）。</p>';
   if (state.places.length === 0) {
     body += '<p class="empty-box" style="padding:2rem 1rem;font-size:0.875rem;color:var(--dim)">まだ釣り場がありません。最初の釣果を記録すると、ここに表示されます。</p>';
   } else {
@@ -2441,14 +2446,25 @@ function renderPlaces() {
         (p.latitude != null && p.longitude != null
           ? p.latitude.toFixed(4) + ", " + p.longitude.toFixed(4)
           : "座標なし（位置取得や地図で選んで保存すると記録されます）") + "</p></div>" +
-        '<span class="tnum hint" style="flex-shrink:0">' + countFor(p.name) + "件</span></div></li>";
+        '<span class="tnum hint" style="flex-shrink:0">' + countFor(p.name) + "件</span></div>" +
+        '<div class="row-actions">' +
+        '<button type="button" class="btn btn-outline" data-place-edit="' + esc(p.name) + '">編集</button>' +
+        (placesUi.confirmDeleteName === p.name
+          ? '<button type="button" class="btn btn-danger" data-place-del-confirm="' + esc(p.name) + '">本当に削除する</button>'
+          : '<button type="button" class="btn btn-danger-ghost" data-place-del="' + esc(p.name) + '">削除</button>') +
+        "</div></li>";
     }
     body += "</ul>";
   }
-  body += '<div class="card" style="margin-top:1.5rem;padding:1rem">' +
-    '<h3 style="margin:0 0 0.75rem;font-size:0.875rem;font-weight:700">釣り場を先に登録する</h3>' +
+  body += '<div class="card" id="place-form" style="margin-top:1.5rem;padding:1rem">' +
+    '<h3 style="margin:0 0 0.75rem;font-size:0.875rem;font-weight:700">' +
+    (editingPlace ? "釣り場を編集" : "釣り場を先に登録する") + "</h3>" +
     '<label class="field-label" for="new-place-name">釣り場の名前</label>' +
-    '<input id="new-place-name" class="input" placeholder="例：◯◯漁港の堤防">' +
+    '<input id="new-place-name" class="input" placeholder="例：◯◯漁港の堤防" value="' +
+    esc(editingPlace ? editingPlace.name : "") + '">' +
+    (editingPlace
+      ? '<p class="hint-xs" style="margin:0.25rem 0 0">名前を変えると、この釣り場で記録した過去の記録の釣り場名も一緒に変わります。</p>'
+      : "") +
     '<p class="field-error" id="place-add-error" role="alert" style="display:none"></p>' +
     '<div class="btn-row" style="margin-top:0.75rem">' +
     '<button type="button" id="place-locate" class="btn btn-outline-accent">' + icon("pin", 20) + "位置取得</button>" +
@@ -2457,22 +2473,73 @@ function renderPlaces() {
     '<p id="place-coords" class="tnum hint-xs" style="margin-top:0.25rem;display:none"></p>' +
     '<p class="hint-xs" style="margin:0.25rem 0 0">座標の登録は任意です。現地では「位置取得」、帰宅後は「地図で選ぶ」が便利です。' +
     '<button type="button" id="place-loc-guide-link" class="link-btn">位置情報が許可できないときは</button></p>' +
-    '<button type="button" id="place-add" class="btn btn-cta btn-block" style="margin-top:0.75rem">釣り場を追加</button></div>';
+    '<button type="button" id="place-coords-clear" class="btn btn-outline btn-block" style="margin-top:0.5rem;display:none">座標を消す</button>' +
+    '<div style="display:flex;gap:0.5rem;margin-top:0.75rem">' +
+    '<button type="button" id="place-add" class="btn btn-cta" style="flex:1">' +
+    (editingPlace ? "変更を保存" : "釣り場を追加") + "</button>" +
+    (editingPlace ? '<button type="button" id="place-cancel-edit" class="btn btn-outline" style="flex:1">編集をやめる</button>' : "") +
+    "</div></div>";
   body += "</div>" + bottomTabsOnly();
   appEl.innerHTML = body;
   wireTabBar(appEl);
 
-  let coords = null;
+  let coords = editingPlace && editingPlace.latitude != null && editingPlace.longitude != null
+    ? { lat: editingPlace.latitude, lng: editingPlace.longitude }
+    : null;
   const msg = document.getElementById("place-gps-msg");
+  const coordsEl = document.getElementById("place-coords");
+  const clearCoordsBtn = document.getElementById("place-coords-clear");
+  function showCoords() {
+    if (coords) {
+      coordsEl.textContent = "座標：" + coords.lat.toFixed(5) + ", " + coords.lng.toFixed(5);
+      coordsEl.style.display = "block";
+      clearCoordsBtn.style.display = "block";
+    } else {
+      coordsEl.style.display = "none";
+      clearCoordsBtn.style.display = "none";
+    }
+  }
+  showCoords();
   function applyPlaceCoords(lat, lng, source) {
     coords = { lat, lng };
     msg.className = "msg-ok"; msg.style.display = "block";
     msg.textContent = (source === "map" ? "地図で選んだ位置を設定しました。" : "現在地を取得しました。") +
       "この釣り場の座標として登録します。";
-    const cv = document.getElementById("place-coords");
-    cv.textContent = "座標：" + coords.lat.toFixed(5) + ", " + coords.lng.toFixed(5);
-    cv.style.display = "block";
+    showCoords();
   }
+  clearCoordsBtn.addEventListener("click", () => {
+    coords = null;
+    msg.className = "msg-ok"; msg.style.display = "block";
+    msg.textContent = "座標を消しました。保存すると座標なしになります。";
+    showCoords();
+  });
+  appEl.querySelectorAll("[data-place-edit]").forEach((b) => {
+    b.addEventListener("click", () => {
+      placesUi.editingName = b.getAttribute("data-place-edit");
+      placesUi.confirmDeleteName = null;
+      render();
+      const form = document.getElementById("place-form");
+      if (form) form.scrollIntoView({ behavior: "smooth", block: "center" });
+      const input = document.getElementById("new-place-name");
+      if (input) input.focus({ preventScroll: true });
+    });
+  });
+  appEl.querySelectorAll("[data-place-del]").forEach((b) => {
+    b.addEventListener("click", () => { placesUi.confirmDeleteName = b.getAttribute("data-place-del"); render(); });
+  });
+  appEl.querySelectorAll("[data-place-del-confirm]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const name = b.getAttribute("data-place-del-confirm");
+      state.places = state.places.filter((p) => p.name !== name);
+      if (placesUi.editingName === name) placesUi.editingName = null;
+      placesUi.confirmDeleteName = null;
+      commitPlaces();
+      render();
+      showToast("釣り場を削除しました");
+    });
+  });
+  const cancelEditBtn = document.getElementById("place-cancel-edit");
+  if (cancelEditBtn) cancelEditBtn.addEventListener("click", () => { placesUi.editingName = null; render(); });
   document.getElementById("place-map-pick").addEventListener("click", () => {
     /* 「釣り場」タブの地図は、直近で開いた場所からスタートする */
     openMapPicker({ initialCoords: coords, rememberView: true, onPick: (lat, lng) => applyPlaceCoords(lat, lng, "map") });
@@ -2502,7 +2569,28 @@ function renderPlaces() {
     const errEl = document.getElementById("place-add-error");
     const fail = (t) => { errEl.textContent = t; errEl.style.display = "block"; };
     if (!name) { fail("釣り場の名前を入力してください。"); return; }
-    if (state.places.some((p) => p.name === name)) { fail("その釣り場はすでに登録されています。"); return; }
+    if (state.places.some((p) => p.name === name && p.name !== placesUi.editingName)) {
+      fail("その釣り場はすでに登録されています。"); return;
+    }
+    if (editingPlace) {
+      const oldName = editingPlace.name;
+      editingPlace.name = name;
+      editingPlace.latitude = coords ? coords.lat : null;
+      editingPlace.longitude = coords ? coords.lng : null;
+      if (oldName !== name) {
+        /* 記録は釣り場名でつながっているので、過去の記録の名前も一緒に変える */
+        let renamed = 0;
+        for (const c of state.catches) {
+          if (c.placeName === oldName) { c.placeName = name; renamed += 1; }
+        }
+        if (renamed > 0) commitCatches();
+      }
+      placesUi.editingName = null;
+      commitPlaces();
+      render();
+      showToast("釣り場を変更しました");
+      return;
+    }
     state.places.push({ name, latitude: coords ? coords.lat : null, longitude: coords ? coords.lng : null });
     commitPlaces();
     render();
