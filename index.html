@@ -580,6 +580,7 @@ const CATCHES_KEY = "tsurika.shared.catches.v1";
 const PLACES_KEY = "tsurika.shared.places.v1";
 const TACKLE_ITEMS_KEY = "tsurika.shared.tackleItems.v1";
 const PREF_KEY = "tsurika.shared.prefs.v1";
+const LAST_MAP_VIEW_KEY = "tsurika.shared.lastMapView.v1";
 
 /* ---------- small helpers ---------- */
 function esc(s) {
@@ -2026,14 +2027,45 @@ function worldYToLat(y, zoom) {
   return 180 / Math.PI * Math.atan(Math.sinh(n));
 }
 
+/* 「釣り場」タブの地図は、前回開いたときの中心と拡大率から始める。
+   近くの釣り場を続けて登録するとき、毎回同じ場所まで地図を
+   動かし直さなくて済むようにするため。記録データではないので
+   バックアップには含めず、この端末にだけ覚えておく。 */
+function loadLastMapView() {
+  const v = readJson(LAST_MAP_VIEW_KEY, null);
+  if (!v) return null;
+  const lat = Number(v.lat), lng = Number(v.lng), zoom = Number(v.zoom);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || !Number.isFinite(zoom)) return null;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  return { lat, lng, zoom: Math.max(3, Math.min(18, zoom)) };
+}
+function saveLastMapView(center, zoom) {
+  if (!center || !Number.isFinite(center.lat) || !Number.isFinite(center.lng)) return;
+  const lng = center.lng >= -180 && center.lng <= 180
+    ? center.lng : ((center.lng + 540) % 360) - 180;
+  writeJson(LAST_MAP_VIEW_KEY, {
+    lat: Math.max(-85, Math.min(85, center.lat)),
+    lng,
+    zoom: Math.max(3, Math.min(18, zoom)),
+  });
+}
+
 function openMapPicker(opts) {
   const onPick = opts && opts.onPick;
+  /* rememberView のときだけ（「釣り場」タブ）前回の表示位置を覚えて復元する */
+  const rememberView = !!(opts && opts.rememberView);
   const savedPlaces = state.places.filter((p) => p.latitude != null && p.longitude != null);
-  const P = { center: null, zoom: 14, pin: null, handle: null, closed: false, unavailable: false };
+  const P = { center: null, zoom: 14, pin: null, handle: null, closed: false, unavailable: false, mounted: false };
+  const lastView = rememberView ? loadLastMapView() : null;
   if (opts && opts.initialCoords) {
+    /* すでに選んである場所（GPS取得直後など）は、その場所を中心に開く */
     P.center = { lat: opts.initialCoords.lat, lng: opts.initialCoords.lng };
     P.pin = { lat: opts.initialCoords.lat, lng: opts.initialCoords.lng };
     P.zoom = 15;
+  } else if (lastView) {
+    /* 「釣り場」タブでは、直近で開いた場所（中心と拡大率）から始める */
+    P.center = { lat: lastView.lat, lng: lastView.lng };
+    P.zoom = lastView.zoom;
   } else {
     const lastCatch = visibleCatches().find((c) => c.latitude != null && c.longitude != null);
     if (lastCatch) { P.center = { lat: lastCatch.latitude, lng: lastCatch.longitude }; P.zoom = 14; }
@@ -2131,6 +2163,12 @@ function openMapPicker(opts) {
     updatePin(drop);
     updateInfo();
   }
+  /* 表示中の中心と拡大率を「直近で開いた場所」として覚える。
+     地図が実際に表示できたときだけ保存し、表示できなかった
+     （オフライン等）ときは前回の場所を上書きしない。 */
+  function rememberCurrentView() {
+    if (rememberView && P.mounted && !P.unavailable) saveLastMapView(P.center, P.zoom);
+  }
 
   function showFallback() {
     if (P.closed || P.unavailable) return;
@@ -2203,6 +2241,10 @@ function openMapPicker(opts) {
       return;
     }
     if (!P.handle) { showFallback(); return; }
+    P.mounted = true;
+    /* 移動・拡大縮小が落ち着くたび（mountのたび）に覚えるので、
+       地図を開いたままアプリを閉じても次回はこの場所から始まる */
+    rememberCurrentView();
     const loading = $m("map-loading");
     if (loading) {
       loading.style.display = "block";
@@ -2214,6 +2256,8 @@ function openMapPicker(opts) {
   function closePicker() {
     if (P.closed) return;
     P.closed = true;
+    /* キャンセルでも確定でも、閉じたときの場所を次回の開始位置にする */
+    rememberCurrentView();
     if (P.handle) { try { P.handle.destroy(); } catch (e) { /* already gone */ } P.handle = null; }
     document.body.style.overflow = prevOverflow;
     window.removeEventListener("resize", onResize);
@@ -2430,7 +2474,8 @@ function renderPlaces() {
     cv.style.display = "block";
   }
   document.getElementById("place-map-pick").addEventListener("click", () => {
-    openMapPicker({ initialCoords: coords, onPick: (lat, lng) => applyPlaceCoords(lat, lng, "map") });
+    /* 「釣り場」タブの地図は、直近で開いた場所からスタートする */
+    openMapPicker({ initialCoords: coords, rememberView: true, onPick: (lat, lng) => applyPlaceCoords(lat, lng, "map") });
   });
   document.getElementById("place-loc-guide-link").addEventListener("click", openLocationGuide);
   document.getElementById("place-locate").addEventListener("click", () => {
@@ -2894,7 +2939,7 @@ function renderBackup() {
     "<li>ブラウザのデータを削除すると記録も消えるため、ときどきバックアップの書き出しをおすすめします。</li>" +
     "<li>潮汐・天気の自動取得と地図の表示だけは、インターネット接続が必要です。過去の記録を開いたときも、その日のタイドグラフが表示されます（一度表示した分は記録に保存され、次回からはオフラインでも見られます）。</li>" +
     "<li>同じ日の記録は、記録一覧で日ごとに1かたまりにまとめて表示されます。釣れなかった日は、魚の名前を空にしてメモだけの記録も残せます。</li>" +
-    "<li>「記録一覧」「釣り場」「タックル」「バックアップ」の画面は、左右にスワイプすると隣の画面へ移動できます。「釣果・メモを記録する」画面では、画面左端から右へスワイプすると記録一覧に戻ります。</li>" +
+    "<li>「記録一覧」「釣り場」「タックル」「バックアップ」の画面は、左右にスワイプすると隣の画面へ移動できます。「釣果・メモを記録する」画面と、過去の釣果・メモの閲覧画面では、画面左端から右へスワイプすると記録一覧に戻ります。</li>" +
     "</ul></div></section>";
 
   body += "</div>" + bottomTabsOnly();
@@ -2962,8 +3007,9 @@ function renderBackup() {
    左右スワイプで隣のホーム画面へ移動する（右へスワイプ＝ひとつ左の画面、
    左へスワイプ＝ひとつ右の画面。両端ではそれ以上進まず、抵抗感のある
    動きで元の画面に戻る）。
-   左端からの右スワイプで戻るのは「釣果・メモを記録する」画面だけで、
-   記録一覧へ戻る。記録の詳細・編集画面ではスワイプ移動しない。
+   左端からの右スワイプで戻るのは「釣果・メモを記録する」画面と、
+   過去の釣果・メモの閲覧画面（記録の詳細画面）で、記録一覧へ戻る。
+   記録の編集画面ではスワイプ移動しない。
    指に追従して画面が滑り、移動先の名前がのぞく。途中で離せば元の画面に戻る。
    地図・確認ダイアログ・位置情報ガイドが開いている間や、入力欄・
    タックルの並び替えつまみから始めたタッチでは働かない。 */
@@ -3028,7 +3074,7 @@ function clearSwipeStyles() {
   setSwipeTransform(0, "");
 }
 function swipeTargetKind(swipe, dx) {
-  if (swipe.mode === "form") return dx > 0 ? "list" : null;
+  if (swipe.mode === "back") return dx > 0 ? "list" : null;
   const idx = TABS.findIndex((t) => t.kind === swipe.fromKind);
   if (idx < 0) return null;
   if (dx > 0) return idx > 0 ? TABS[idx - 1].kind : null;
@@ -3087,10 +3133,11 @@ document.addEventListener("touchstart", (e) => {
       return;
     }
     pageSwipe = Object.assign(base, { mode: "tab" });
-  } else if (kind === "form" && !state.view.editingId) {
-    /* 「釣果・メモを記録する」画面だけ、左端からの右スワイプで戻る */
+  } else if ((kind === "form" && !state.view.editingId) || kind === "detail") {
+    /* 「釣果・メモを記録する」画面と過去の釣果・メモの閲覧画面は、
+       左端からの右スワイプで記録一覧に戻る（編集画面では戻らない） */
     if (t.clientX > EDGE_SWIPE_ZONE_PX) return;
-    pageSwipe = Object.assign(base, { mode: "form" });
+    pageSwipe = Object.assign(base, { mode: "back" });
   }
 }, { passive: true });
 document.addEventListener("touchmove", (e) => {
@@ -3108,8 +3155,8 @@ document.addEventListener("touchmove", (e) => {
       pageSwipe = null; /* 縦スクロールとして扱う */
       return;
     }
-    if (pageSwipe.mode === "form" && dxRaw < -12) {
-      pageSwipe = null; /* 記録画面では左スワイプでは戻らない */
+    if (pageSwipe.mode === "back" && dxRaw < -12) {
+      pageSwipe = null; /* 戻るスワイプの画面では左スワイプでは戻らない */
       return;
     }
     if (Math.abs(dxRaw) > 12 && Math.abs(dxRaw) > Math.abs(dy)) {
