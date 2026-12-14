@@ -1394,9 +1394,20 @@ function renderForm(editing) {
       '<select id="tackle-pick-' + def.key + '" class="input" data-tackle-cat="' + def.key + '">' + opts + "</select></div>";
   }).join("");
 
-  const placeChips = state.places.length > 0
+  /* 「これまでの釣り場」は、直近で記録した釣り場を新しい順に5ヶ所まで。
+     同じ釣り場で複数回記録していても1つにまとめ、登録を削除した釣り場や、
+     まだ記録のない釣り場は出さない（登録自体は「釣り場」タブに残る）。 */
+  const recentPlaces = [];
+  for (const c of visibleCatches()) {
+    if (!c.placeName || recentPlaces.some((p) => p.name === c.placeName)) continue;
+    const place = state.places.find((p) => p.name === c.placeName);
+    if (!place) continue;
+    recentPlaces.push(place);
+    if (recentPlaces.length >= 5) break;
+  }
+  const placeChips = recentPlaces.length > 0
     ? '<div style="margin-top:0.75rem"><span class="field-label" style="font-size:0.75rem;color:var(--dim)">これまでの釣り場</span><div class="chip-row">' +
-      state.places.map((p) => '<button type="button" class="chip" data-place="' + esc(p.name) + '">' + esc(p.name) + "</button>").join("") +
+      recentPlaces.map((p) => '<button type="button" class="chip" data-place="' + esc(p.name) + '">' + esc(p.name) + "</button>").join("") +
       "</div></div>"
     : "";
 
