@@ -472,8 +472,8 @@ const TACKLE_CATEGORY_DEFS = [
   { key: "rod", label: "ロッド", placeholder: "例：エギングロッド 8.6ft" },
   { key: "reel", label: "リール", placeholder: "例：2500番スピニング" },
   { key: "lure", label: "ルアー", placeholder: "例：エギ 3.5号 オレンジ" },
-  { key: "mainLine", label: "メインライン", placeholder: "号数（例：0.8）" },
-  { key: "leader", label: "リーダー", placeholder: "号数（例：2.5）" },
+  { key: "mainLine", label: "メインライン", placeholder: "例：0.8、PE 0.8号" },
+  { key: "leader", label: "リーダー", placeholder: "例：2.5、フロロ 2.5号" },
 ];
 const KEPT_PICK = "__kept__";
 
@@ -631,9 +631,31 @@ function tackleCategoryLabel(key) {
   const d = TACKLE_CATEGORY_DEFS.find((x) => x.key === key);
   return d ? d.label : key;
 }
+/* メインライン・リーダーは数字だけでも文字入りでも登録できる。
+   数字だけのときは従来どおり「号」を付けて表示し、
+   「PE 0.8号」のような文字入りは入力した通りに表示する。 */
+function isLineCategory(key) { return key === "mainLine" || key === "leader"; }
+function isNumericLineName(s) {
+  return /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(String(s == null ? "" : s).trim());
+}
+function formatLineName(s) {
+  const t = String(s == null ? "" : s).trim();
+  return isNumericLineName(t) ? String(Number(t)) + "号" : t;
+}
 function tackleItemLabel(item) {
-  return (item.category === "mainLine" || item.category === "leader")
-    ? item.name + "号" : item.name;
+  return isLineCategory(item.category) ? formatLineName(item.name) : item.name;
+}
+/* 記録に保存されたラインを、文字（新しい形）と号数（従来の形）の両方に整える。
+   旧記録・旧バックアップの号数だけのデータもそのまま読めるようにする。 */
+function normalizeLineFields(textValue, goValue) {
+  const text = typeof textValue === "string" ? textValue.trim() : "";
+  if (text) return { text: text, go: isNumericLineName(text) ? Number(text) : null };
+  if (goValue != null && String(goValue).trim() !== "") {
+    const goText = String(goValue).trim();
+    if (isNumericLineName(goText)) return { text: String(Number(goText)), go: Number(goText) };
+    if (typeof goValue === "string") return { text: goText, go: null };
+  }
+  return { text: "", go: null };
 }
 /* 魚の名前が空の記録は「メモだけの記録」として扱う（釣れなかった日のメモ用） */
 function isMemoOnly(c) { return !c.fishName; }
@@ -677,8 +699,10 @@ function tackleRows(t) {
   if (t.tackleRod) rows.push({ label: "ロッド", value: t.tackleRod });
   if (t.tackleReel) rows.push({ label: "リール", value: t.tackleReel });
   if (t.tackleLure) rows.push({ label: "ルアー", value: t.tackleLure });
-  if (t.tackleMainLineGo != null) rows.push({ label: "メインライン", value: t.tackleMainLineGo + "号" });
-  if (t.tackleLeaderGo != null) rows.push({ label: "リーダー", value: t.tackleLeaderGo + "号" });
+  const mainLine = normalizeLineFields(t.tackleMainLine, t.tackleMainLineGo).text;
+  const leader = normalizeLineFields(t.tackleLeader, t.tackleLeaderGo).text;
+  if (mainLine) rows.push({ label: "メインライン", value: formatLineName(mainLine) });
+  if (leader) rows.push({ label: "リーダー", value: formatLineName(leader) });
   return rows;
 }
 
@@ -728,6 +752,8 @@ function writeJson(key, value) {
 }
 
 function normalizeCatch(r) {
+  const mainLine = normalizeLineFields(r.tackleMainLine, r.tackleMainLineGo);
+  const leader = normalizeLineFields(r.tackleLeader, r.tackleLeaderGo);
   return {
     localId: String(r.localId || newLocalId()),
     fishName: String(r.fishName || ""),
@@ -750,8 +776,10 @@ function normalizeCatch(r) {
     tackleRod: String(r.tackleRod || ""),
     tackleReel: String(r.tackleReel || ""),
     tackleLure: String(r.tackleLure || ""),
-    tackleMainLineGo: r.tackleMainLineGo != null ? Number(r.tackleMainLineGo) : null,
-    tackleLeaderGo: r.tackleLeaderGo != null ? Number(r.tackleLeaderGo) : null,
+    tackleMainLine: mainLine.text,
+    tackleLeader: leader.text,
+    tackleMainLineGo: mainLine.go,
+    tackleLeaderGo: leader.go,
     photoDataUrl: typeof r.photoDataUrl === "string" ? r.photoDataUrl : null,
     updatedAt: String(r.updatedAt || r.caughtAt || new Date().toISOString()),
   };
@@ -1369,8 +1397,8 @@ function renderForm(editing) {
     rod: editing ? editing.tackleRod : "",
     reel: editing ? editing.tackleReel : "",
     lure: editing ? editing.tackleLure : "",
-    mainLine: editing && editing.tackleMainLineGo != null ? String(editing.tackleMainLineGo) : "",
-    leader: editing && editing.tackleLeaderGo != null ? String(editing.tackleLeaderGo) : "",
+    mainLine: editing ? normalizeLineFields(editing.tackleMainLine, editing.tackleMainLineGo).text : "",
+    leader: editing ? normalizeLineFields(editing.tackleLeader, editing.tackleLeaderGo).text : "",
   };
   if (editing) {
     for (const def of TACKLE_CATEGORY_DEFS) {
@@ -1385,12 +1413,12 @@ function renderForm(editing) {
     const kept = F.tacklePick[def.key] === KEPT_PICK;
     const isLine = def.key === "mainLine" || def.key === "leader";
     let opts = '<option value="">選択しない</option>';
-    if (kept) opts += '<option value="' + KEPT_PICK + '" selected>' + esc(isLine ? snapshot[def.key] + "号" : snapshot[def.key]) + "（この記録に保存済み）</option>";
+    if (kept) opts += '<option value="' + KEPT_PICK + '" selected>' + esc(isLine ? formatLineName(snapshot[def.key]) : snapshot[def.key]) + "（この記録に保存済み）</option>";
     for (const i of options) {
       opts += '<option value="' + esc(i.localId) + '"' + (F.tacklePick[def.key] === i.localId ? " selected" : "") + ">" + esc(tackleItemLabel(i)) + "</option>";
     }
     return '<div class="tackle-row"><label for="tackle-pick-' + def.key + '">' +
-      esc(isLine ? def.label + "（号）" : def.label) + '</label>' +
+      esc(def.label) + '</label>' +
       '<select id="tackle-pick-' + def.key + '" class="input" data-tackle-cat="' + def.key + '">' + opts + "</select></div>";
   }).join("");
 
@@ -1782,7 +1810,7 @@ function renderForm(editing) {
       if (editing && id === KEPT_PICK) return snapshot[cat];
       return "";
     };
-    const parseGo = (s) => { if (!s) return null; const n = Number(s); return Number.isNaN(n) ? null : n; };
+    const parseGo = (s) => (isNumericLineName(s) ? Number(s) : null);
     const local = $("caught-at").value;
     const values = {
       fishName, sizeCm: memoOnly ? null : size, weightG: memoOnly ? null : weight,
@@ -1797,6 +1825,7 @@ function renderForm(editing) {
       waveHeightM: F.env.waveHeightM, waterTempC: F.env.waterTempC,
       memo: memoText,
       tackleRod: pickedName("rod"), tackleReel: pickedName("reel"), tackleLure: pickedName("lure"),
+      tackleMainLine: pickedName("mainLine"), tackleLeader: pickedName("leader"),
       tackleMainLineGo: parseGo(pickedName("mainLine")), tackleLeaderGo: parseGo(pickedName("leader")),
       photoDataUrl: F.photo,
       tideChart: F.tideChart && local && F.tideChart.date === local.slice(0, 10) ? F.tideChart : null,
@@ -1808,6 +1837,7 @@ function renderForm(editing) {
       tidePortName: values.tidePortName, tempC: values.tempC, windSpeedMs: values.windSpeedMs,
       windDirectionDeg: values.windDirectionDeg, waveHeightM: values.waveHeightM, waterTempC: values.waterTempC,
       memo: values.memo, tackleRod: values.tackleRod, tackleReel: values.tackleReel, tackleLure: values.tackleLure,
+      tackleMainLine: values.tackleMainLine, tackleLeader: values.tackleLeader,
       tackleMainLineGo: values.tackleMainLineGo, tackleLeaderGo: values.tackleLeaderGo,
       photoDataUrl: values.photoDataUrl, tideChart: values.tideChart,
     };
@@ -2622,8 +2652,8 @@ function renderTackles() {
       case "rod": return c.tackleRod === item.name;
       case "reel": return c.tackleReel === item.name;
       case "lure": return c.tackleLure === item.name;
-      case "mainLine": return c.tackleMainLineGo != null && String(c.tackleMainLineGo) === item.name;
-      case "leader": return c.tackleLeaderGo != null && String(c.tackleLeaderGo) === item.name;
+      case "mainLine": return normalizeLineFields(c.tackleMainLine, c.tackleMainLineGo).text === item.name;
+      case "leader": return normalizeLineFields(c.tackleLeader, c.tackleLeaderGo).text === item.name;
     }
     return false;
   }).length;
@@ -2676,9 +2706,9 @@ function renderTackles() {
   body += '<div class="card" style="margin-top:1.5rem;padding:1rem">' +
     '<h3 style="margin:0 0 0.75rem;font-size:0.875rem;font-weight:700">' +
     (tacklesUi.editingId ? esc(tackleCategoryLabel(cat)) + "を編集" : esc(tackleCategoryLabel(cat)) + "を追加") + "</h3>" +
-    '<label class="field-label" for="tackle-item-name">' + (isLine ? "号数" : esc(tackleCategoryLabel(cat))) + "</label>" +
-    '<input id="tackle-item-name" class="input' + (isLine ? " tnum" : "") + '"' + (isLine ? ' inputmode="decimal"' : "") +
-    ' placeholder="' + esc(def ? def.placeholder : "") + '">' +
+    '<label class="field-label" for="tackle-item-name">' + esc(tackleCategoryLabel(cat)) + "</label>" +
+    '<input id="tackle-item-name" class="input" placeholder="' + esc(def ? def.placeholder : "") + '">' +
+    (isLine ? '<p class="hint-xs" style="margin-top:0.25rem">数字だけでも、「PE 0.8号」のように文字入りでも登録できます。</p>' : "") +
     '<p class="field-error" id="tackle-error" role="alert" style="display:none"></p>' +
     '<div style="display:flex;gap:0.5rem;margin-top:0.75rem">' +
     '<button type="button" id="tackle-save" class="btn btn-cta" style="flex:1">' + (tacklesUi.editingId ? "変更を保存" : "追加する") + "</button>" +
@@ -2821,13 +2851,10 @@ function renderTackles() {
     const raw = document.getElementById("tackle-item-name").value.trim();
     const errEl = document.getElementById("tackle-error");
     const fail = (t) => { errEl.textContent = t; errEl.style.display = "block"; };
-    if (!raw) { fail(isLine ? "号数を入力してください（例：0.8）。" : tackleCategoryLabel(cat) + "の名前を入力してください。"); return; }
-    let stored = raw;
-    if (isLine) {
-      const n = Number(raw);
-      if (Number.isNaN(n) || n <= 0 || n > 100) { fail("号数は100までの正の数で入力してください（例：1.5）。"); return; }
-      stored = String(Math.round(n * 100) / 100);
-    }
+    if (!raw) { fail(isLine ? tackleCategoryLabel(cat) + "を入力してください（数字だけでも、文字入りでも登録できます）。" : tackleCategoryLabel(cat) + "の名前を入力してください。"); return; }
+    /* ラインは文字入りもそのまま登録する。数字だけのときは
+       「0.80」と「0.8」を同じものとして扱えるよう表記をそろえる。 */
+    const stored = isLine && isNumericLineName(raw) ? String(Number(raw)) : raw;
     if (items.some((i) => i.name === stored && i.localId !== tacklesUi.editingId)) {
       fail("同じ名前がすでに登録されています。"); return;
     }
