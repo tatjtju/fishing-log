@@ -454,7 +454,7 @@
 "use strict";
 /* =====================================================================
    釣果記録アプリ 共有版（静的版）
-   記録はこの端末のブラウザ内（localStorage）に保存されます。
+   記録はこの端末のブラウザ内（IndexedDB）に保存されます。
    機種変更・バックアップは「バックアップ」画面からの
    ファイル書き出し（iCloud Drive等へ保存）／読み込みで行います。
    ===================================================================== */
@@ -752,6 +752,87 @@ function writeJson(key, value) {
   catch (e) { return false; }
 }
 
+/* 記録・写真・釣り場・タックルはIndexedDBに保存する。localStorageは
+   約5MBが上限で、写真付き記録が十数件でいっぱいになってしまうため。
+   IndexedDBの上限は端末の空き容量に応じたずっと大きな値になる。
+   旧版がlocalStorageに保存したデータは起動時に読み取ってIndexedDBへ
+   移し、移行できたらlocalStorage側の大きなキーを消して空ける。
+   IndexedDBが使えない環境では、従来どおりlocalStorageに保存する。 */
+const IDB_NAME = "tsurika-shared-db";
+const IDB_STORE = "kv";
+let idbPromise = null;
+let idbAvailable = false;
+let writeQueue = Promise.resolve();
+const failedStorageKeys = new Set();
+
+function openIdb() {
+  if (idbPromise) return idbPromise;
+  idbPromise = new Promise((resolve, reject) => {
+    let req;
+    try { req = indexedDB.open(IDB_NAME, 1); }
+    catch (e) { reject(e); return; }
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("IndexedDBを開けませんでした"));
+    req.onblocked = () => reject(new Error("IndexedDBがブロックされています"));
+  });
+  /* 失敗したら次回また開き直せるようにする */
+  idbPromise.catch(() => { idbPromise = null; });
+  return idbPromise;
+}
+function idbTx(mode, run) {
+  return openIdb().then((db) => new Promise((resolve, reject) => {
+    let tx;
+    try { tx = db.transaction(IDB_STORE, mode); }
+    catch (e) { reject(e); return; }
+    let result;
+    try { result = run(tx.objectStore(IDB_STORE)); }
+    catch (e) { reject(e); return; }
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error || new Error("IndexedDBへの保存に失敗しました"));
+    tx.onabort = () => reject(tx.error || new Error("IndexedDBへの保存が中断されました"));
+  }));
+}
+function idbGetMany(keys) {
+  const out = {};
+  return idbTx("readonly", (store) => {
+    for (const key of keys) {
+      const req = store.get(key);
+      req.onsuccess = () => { out[key] = req.result === undefined ? null : req.result; };
+    }
+    return out;
+  });
+}
+function idbPutMany(entries) {
+  return idbTx("readwrite", (store) => {
+    for (const key of Object.keys(entries)) store.put(entries[key], key);
+  });
+}
+/* 保存は直列化し、呼び出し時点の内容を写し取ってから書く。
+   IndexedDBに書けなかったときはlocalStorageへの保存も試し、
+   どちらにも書けなかったときだけ警告を出す。 */
+function persistKey(key, value) {
+  let snapshot;
+  try { snapshot = JSON.parse(JSON.stringify(value)); }
+  catch (e) { snapshot = value; }
+  writeQueue = writeQueue.then(async () => {
+    let ok = false;
+    if (idbAvailable) {
+      try { await idbPutMany({ [key]: snapshot }); ok = true; }
+      catch (e) { ok = false; }
+    }
+    if (!ok) ok = writeJson(key, snapshot);
+    else if (key === PREF_KEY) writeJson(key, snapshot);
+    if (ok) failedStorageKeys.delete(key); else failedStorageKeys.add(key);
+    state.storageError = failedStorageKeys.size > 0;
+    if (typeof renderStatus === "function") renderStatus();
+  }).catch(() => {});
+  return writeQueue;
+}
+
 function normalizeCatch(r) {
   const mainLine = normalizeLineFields(r.tackleMainLine, r.tackleMainLineGo);
   const leader = normalizeLineFields(r.tackleLeader, r.tackleLeaderGo);
@@ -781,7 +862,10 @@ function normalizeCatch(r) {
     tackleLeader: leader.text,
     tackleMainLineGo: mainLine.go,
     tackleLeaderGo: leader.go,
-    photoDataUrl: typeof r.photoDataUrl === "string" ? r.photoDataUrl : null,
+    /* 写真は画像のdata URLだけを受け付ける（読み込んだバックアップ経由の不正な値を弾く） */
+    photoDataUrl: typeof r.photoDataUrl === "string" &&
+      /^data:image\/(jpeg|png|gif|webp);base64,[A-Za-z0-9+/=\s]+$/.test(r.photoDataUrl)
+      ? r.photoDataUrl : null,
     updatedAt: String(r.updatedAt || r.caughtAt || new Date().toISOString()),
   };
 }
@@ -799,35 +883,117 @@ const state = {
   installPrompt: null, // beforeinstallprompt event (Android Chrome install)
 };
 
-function loadAll() {
-  const rawCatches = readJson(CATCHES_KEY, []);
-  state.catches = Array.isArray(rawCatches) ? rawCatches.map(normalizeCatch) : [];
-  const rawPlaces = readJson(PLACES_KEY, []);
-  state.places = Array.isArray(rawPlaces) ? rawPlaces.filter((p) => p && typeof p.name === "string").map((p) => ({
+function normalizePlaces(raw) {
+  return Array.isArray(raw) ? raw.filter((p) => p && typeof p.name === "string").map((p) => ({
     name: p.name,
     latitude: p.latitude != null ? Number(p.latitude) : null,
     longitude: p.longitude != null ? Number(p.longitude) : null,
   })) : [];
+}
+function normalizeTackleItems(raw) {
   const cats = ["rod", "reel", "lure", "mainLine", "leader"];
-  const rawItems = readJson(TACKLE_ITEMS_KEY, []);
-  state.tackleItems = Array.isArray(rawItems) ? rawItems.filter((i) =>
+  return Array.isArray(raw) ? raw.filter((i) =>
     i && typeof i.localId === "string" && cats.includes(i.category) && typeof i.name === "string"
-  ) : [];
-  const prefs = readJson(PREF_KEY, null);
-  if (prefs && typeof prefs === "object") {
-    state.prefs.dataVersion = Number(prefs.dataVersion) || 0;
-    state.prefs.exportedVersion = prefs.exportedVersion != null ? Number(prefs.exportedVersion) : -1;
-    state.prefs.lastExportAt = prefs.lastExportAt || null;
+  ).map((i) => ({ localId: i.localId, category: i.category, name: i.name })) : [];
+}
+function normalizePrefs(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  return {
+    dataVersion: Number(raw.dataVersion) || 0,
+    exportedVersion: raw.exportedVersion != null ? Number(raw.exportedVersion) : -1,
+    lastExportAt: raw.lastExportAt || null,
+  };
+}
+/* IndexedDB側とlocalStorage側の両方にデータがある場合（移行後に旧版で
+   記録した場合など）は、どちらか一方を捨てずに統合する。同じ記録は
+   更新日時の新しい方を残す。 */
+function mergeCatches(primary, secondary) {
+  const byId = new Map();
+  for (const c of primary) byId.set(c.localId, c);
+  for (const c of secondary) {
+    const ex = byId.get(c.localId);
+    if (!ex || c.updatedAt > ex.updatedAt) byId.set(c.localId, c);
   }
+  return [...byId.values()];
 }
-function savePrefs() { writeJson(PREF_KEY, state.prefs); }
+function mergePlaces(primary, secondary) {
+  const out = primary.map((p) => ({ ...p }));
+  for (const p of secondary) {
+    const ex = out.find((x) => x.name === p.name);
+    if (!ex) out.push({ ...p });
+    else if (ex.latitude == null && p.latitude != null) { ex.latitude = p.latitude; ex.longitude = p.longitude; }
+  }
+  return out;
+}
+function mergeTackleItems(primary, secondary) {
+  const out = primary.slice();
+  for (const i of secondary) {
+    if (!out.some((x) => x.localId === i.localId)) out.push(i);
+  }
+  return out;
+}
+async function loadAll() {
+  const lsCatches = readJson(CATCHES_KEY, null);
+  const lsPlaces = readJson(PLACES_KEY, null);
+  const lsItems = readJson(TACKLE_ITEMS_KEY, null);
+  const lsPrefs = normalizePrefs(readJson(PREF_KEY, null));
+  let idbData = null;
+  try {
+    idbData = await idbGetMany([CATCHES_KEY, PLACES_KEY, TACKLE_ITEMS_KEY, PREF_KEY]);
+    idbAvailable = true;
+  } catch (e) {
+    idbAvailable = false;
+  }
+  const idbCatches = idbData && Array.isArray(idbData[CATCHES_KEY])
+    ? idbData[CATCHES_KEY].map(normalizeCatch) : [];
+  const localCatches = Array.isArray(lsCatches) ? lsCatches.map(normalizeCatch) : [];
+  state.catches = mergeCatches(idbCatches, localCatches);
+  state.places = mergePlaces(
+    normalizePlaces(idbData ? idbData[PLACES_KEY] : null), normalizePlaces(lsPlaces));
+  state.tackleItems = mergeTackleItems(
+    normalizeTackleItems(idbData ? idbData[TACKLE_ITEMS_KEY] : null), normalizeTackleItems(lsItems));
+  const idbPrefs = normalizePrefs(idbData ? idbData[PREF_KEY] : null);
+  if (idbPrefs && lsPrefs) {
+    state.prefs = lsPrefs.dataVersion > idbPrefs.dataVersion ? lsPrefs : idbPrefs;
+    if (lsPrefs.lastExportAt && (!state.prefs.lastExportAt || lsPrefs.lastExportAt > state.prefs.lastExportAt)) {
+      state.prefs = { ...state.prefs, lastExportAt: lsPrefs.lastExportAt };
+    }
+  } else {
+    state.prefs = idbPrefs || lsPrefs || state.prefs;
+  }
+  if (!idbAvailable) return;
+  /* 統合した内容をIndexedDBへ書き、成功したらlocalStorage側の
+     大きなキーを消して上限を空ける。書けなかった場合は
+     localStorage側をそのまま残し、記録を失わないようにする。 */
+  try {
+    await idbPutMany({
+      [CATCHES_KEY]: state.catches,
+      [PLACES_KEY]: state.places,
+      [TACKLE_ITEMS_KEY]: state.tackleItems,
+      [PREF_KEY]: state.prefs,
+    });
+    try {
+      localStorage.removeItem(CATCHES_KEY);
+      localStorage.removeItem(PLACES_KEY);
+      localStorage.removeItem(TACKLE_ITEMS_KEY);
+    } catch (e) { /* 消せなくてもIndexedDB側が正になる */ }
+    writeJson(PREF_KEY, state.prefs);
+  } catch (e) {
+    if (lsCatches == null && state.catches.length > 0) {
+      failedStorageKeys.add(CATCHES_KEY);
+      state.storageError = true;
+    }
+  }
+  /* 端末の空きが少なくなったときに記録が消されにくくする */
+  try {
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  } catch (e) { /* 対応していない端末では何もしない */ }
+}
+function savePrefs() { persistKey(PREF_KEY, state.prefs); }
 function touchData() { state.prefs.dataVersion += 1; savePrefs(); }
-function commitCatches() {
-  if (!writeJson(CATCHES_KEY, state.catches)) state.storageError = true;
-  touchData();
-}
-function commitPlaces() { writeJson(PLACES_KEY, state.places); touchData(); }
-function commitTackleItems() { writeJson(TACKLE_ITEMS_KEY, state.tackleItems); touchData(); }
+function commitCatches() { persistKey(CATCHES_KEY, state.catches); touchData(); }
+function commitPlaces() { persistKey(PLACES_KEY, state.places); touchData(); }
+function commitTackleItems() { persistKey(TACKLE_ITEMS_KEY, state.tackleItems); touchData(); }
 function backupDirty() { return state.prefs.exportedVersion !== state.prefs.dataVersion; }
 
 function visibleCatches() {
@@ -1071,7 +1237,7 @@ function renderStatus() {
     render();
   });
   alertEl.innerHTML = state.storageError
-    ? '<div class="storage-alert" role="alert">端末の保存容量がいっぱいで保存できませんでした。不要な写真などを削除して空き容量を確保してください。</div>'
+    ? '<div class="storage-alert" role="alert">この端末への保存に失敗しました。アプリを閉じる前に、「バックアップ」タブからバックアップを書き出して保存してください。</div>'
     : "";
 }
 
@@ -1183,7 +1349,7 @@ function renderList() {
         body += '<button type="button" class="catch-row" data-open="' + esc(c.localId) +
           '" aria-label="' + esc(recordTitle(c)) + 'の記録を開く">';
         body += c.photoDataUrl
-          ? '<img class="catch-thumb" src="' + c.photoDataUrl + '" alt="">'
+          ? '<img class="catch-thumb" src="' + esc(c.photoDataUrl) + '" alt="">'
           : '<span class="catch-thumb-empty">' + icon(memoOnly ? "note" : "fish", 26) + "</span>";
         body += '<span class="catch-main"><span class="catch-line1">' +
           '<span class="catch-fish">' + esc(recordTitle(c)) + "</span>" +
@@ -1284,7 +1450,7 @@ function renderDetail(record) {
     (record.weightG != null ? '<span class="tnum" style="margin-left:0.5rem;font-size:1rem;font-weight:600;color:var(--dim)">' + formatWeight(record.weightG) + "</span>" : "") +
     "</h2></div>";
   if (record.photoDataUrl) {
-    body += '<img src="' + record.photoDataUrl + '" alt="' + esc(recordTitle(record)) + 'の写真" style="display:block;width:100%;max-height:20rem;object-fit:cover;border:1px solid var(--border);border-radius:var(--radius);margin-bottom:1.25rem">';
+    body += '<img src="' + esc(record.photoDataUrl) + '" alt="' + esc(recordTitle(record)) + 'の写真" style="display:block;width:100%;max-height:20rem;object-fit:cover;border:1px solid var(--border);border-radius:var(--radius);margin-bottom:1.25rem">';
   }
   body += dl(rows, false);
   if (record.memo) {
@@ -1342,7 +1508,7 @@ function renderDetail(record) {
         const idx = state.catches.findIndex((c) => c.localId === record.localId);
         if (idx >= 0 && !state.catches[idx].tideChart) {
           state.catches[idx].tideChart = chart;
-          writeJson(CATCHES_KEY, state.catches);
+          persistKey(CATCHES_KEY, state.catches);
         }
       }).catch(() => fail("この日のタイドグラフを取得できませんでした。通信状態を確認してください。"));
     };
@@ -1984,7 +2150,7 @@ function suddenFailureGuideHtml(platform) {
    取得できない（実機で確認済み）。それでもダメな場合は、iPhone側に
    残った古い「拒否」の記録が設定表示と食い違っていることがあり、
    Webサイトデータごと消して許可を作り直すと直ることがある。
-   ただし記録（localStorage）も一緒に消えるため、バックアップが必須。 */
+   ただし記録データも一緒に消えるため、バックアップが必須。 */
 function safariOnlyGuideHtml() {
   const host = location.hostname ? esc(location.hostname) : "このサイト";
   return '<div class="chrome-guide">' +
@@ -3113,7 +3279,8 @@ function renderBackup() {
   body += '<section class="guide-section"><div class="card guide-card">' +
     '<h3 style="margin-top:0">' + icon("save", 20) + "記録の保存について</h3>" +
     '<ul class="steps" style="list-style:disc">' +
-    "<li>記録と写真は、この端末のブラウザ内に保存されます。オフラインでも記録・閲覧できます。</li>" +
+    "<li>記録と写真は、この端末のブラウザ内の大きな保存領域（IndexedDB）に保存されます。写真付きの記録もたくさん保存でき、オフラインでも記録・閲覧できます。</li>" +
+    '<li id="storage-usage">保存領域の使用量を確認しています…</li>' +
     "<li>ブラウザのデータを削除すると記録も消えるため、ときどきバックアップの書き出しをおすすめします。</li>" +
     "<li>潮汐・天気の自動取得と地図の表示だけは、インターネット接続が必要です。過去の記録を開いたときも、その日のタイドグラフが表示されます（一度表示した分は記録に保存され、次回からはオフラインでも見られます）。</li>" +
     "<li>同じ日の記録は、記録一覧で日ごとに1かたまりにまとめて表示されます。釣れなかった日は、魚の名前を空にしてメモだけの記録も残せます。</li>" +
@@ -3135,6 +3302,19 @@ function renderBackup() {
     if (f) importBackupFile(f);
   });
   wireLocationGuide(document.getElementById("loc-guide-area"));
+  const usageEl = document.getElementById("storage-usage");
+  if (usageEl && navigator.storage && navigator.storage.estimate) {
+    navigator.storage.estimate().then((est) => {
+      if (!document.getElementById("storage-usage")) return;
+      const fmt = (bytes) => bytes >= 1024 * 1024 * 1024
+        ? (Math.round(bytes / (1024 * 1024 * 102.4)) / 10).toLocaleString("ja-JP") + "GB"
+        : Math.max(0.1, Math.round(bytes / (1024 * 102.4)) / 10).toLocaleString("ja-JP") + "MB";
+      usageEl.textContent = "この端末での保存使用量：約" + fmt(est.usage || 0) +
+        (est.quota ? "（使える上限の目安：約" + fmt(est.quota) + "）" : "");
+    }).catch(() => { usageEl.textContent = "保存領域の使用量はこの端末では確認できません。"; });
+  } else if (usageEl) {
+    usageEl.textContent = "保存領域の使用量はこの端末では確認できません。";
+  }
 
   if (!state.standalone) {
     const installArea = document.getElementById("install-area");
@@ -3455,9 +3635,10 @@ if ("serviceWorker" in navigator) {
     } catch (e) { /* unsupported context */ }
   });
 }
-loadAll();
 detectPlatform();
-render();
+appEl.innerHTML = '<div class="wrap" style="padding:3rem 1rem;text-align:center">' +
+  '<p class="hint" role="status" style="margin:0">記録を読み込んでいます…</p></div>';
+loadAll().then(() => render()).catch(() => render());
 </script>
   </body>
 </html>
