@@ -127,6 +127,7 @@
         min-height: 2.25rem;
       }
       .chip.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+      .chip-dist { margin-left: 0.375rem; font-size: 0.75rem; font-weight: 600; opacity: 0.75; font-variant-numeric: tabular-nums; }
       .chip-row { display: flex; flex-wrap: wrap; gap: 0.5rem; }
       .tag {
         display: inline-block; border-radius: 999px; padding: 0.125rem 0.625rem;
@@ -1422,22 +1423,29 @@ function renderForm(editing) {
       '<select id="tackle-pick-' + def.key + '" class="input" data-tackle-cat="' + def.key + '">' + opts + "</select></div>";
   }).join("");
 
-  /* 「これまでの釣り場」は、直近で記録した釣り場を新しい順に5ヶ所まで。
+  /* 「これまでの釣り場」は、記録したことのある釣り場だけを出す。
      同じ釣り場で複数回記録していても1つにまとめ、登録を削除した釣り場や、
-     まだ記録のない釣り場は出さない（登録自体は「釣り場」タブに残る）。 */
-  const recentPlaces = [];
+     まだ記録のない釣り場は出さない（登録自体は「釣り場」タブに残る）。
+     通常は直近で記録した順に5ヶ所まで。「位置取得」か「地図で選ぶ」で
+     位置が決まったら、その位置から近い順に5ヶ所へ並び替える
+     （renderPlaceChips が描き直す）。距離の計算には登録座標を使い、
+     登録座標がない釣り場は過去の記録に残った座標で代用する。 */
+  const pastPlaces = [];
   for (const c of visibleCatches()) {
-    if (!c.placeName || recentPlaces.some((p) => p.name === c.placeName)) continue;
-    const place = state.places.find((p) => p.name === c.placeName);
-    if (!place) continue;
-    recentPlaces.push(place);
-    if (recentPlaces.length >= 5) break;
+    if (!c.placeName) continue;
+    let entry = pastPlaces.find((e) => e.place.name === c.placeName);
+    if (!entry) {
+      const place = state.places.find((p) => p.name === c.placeName);
+      if (!place) continue;
+      entry = { place, lat: place.latitude, lng: place.longitude };
+      pastPlaces.push(entry);
+    }
+    if ((entry.lat == null || entry.lng == null) &&
+        c.latitude != null && c.longitude != null) {
+      entry.lat = c.latitude;
+      entry.lng = c.longitude;
+    }
   }
-  const placeChips = recentPlaces.length > 0
-    ? '<div style="margin-top:0.75rem"><span class="field-label" style="font-size:0.75rem;color:var(--dim)">これまでの釣り場</span><div class="chip-row">' +
-      recentPlaces.map((p) => '<button type="button" class="chip" data-place="' + esc(p.name) + '">' + esc(p.name) + "</button>").join("") +
-      "</div></div>"
-    : "";
 
   let body = '<div class="wrap" style="padding-bottom:10rem">';
   body += '<div class="view-head"><button type="button" class="back-btn" id="btn-cancel" aria-label="戻る">' + icon("back", 20) + "</button>" +
@@ -1495,7 +1503,7 @@ function renderForm(editing) {
     '<p id="coords-view" class="tnum hint-xs" style="margin-top:0.25rem;display:none"></p>' +
     '<p class="hint-xs" style="margin:0.25rem 0 0">現地では「位置取得」、帰宅後の入力では「地図で選ぶ」で釣り場をタップしてください。' +
     '<button type="button" id="loc-guide-link" class="link-btn">位置情報が許可できないときは</button></p>' +
-    placeChips + "</div>";
+    '<div id="place-chips-area"></div></div>';
 
   /* conditions */
   body += '<div id="cond-area"></div>';
@@ -1587,21 +1595,63 @@ function renderForm(editing) {
     });
   });
 
-  /* place chips */
-  appEl.querySelectorAll("[data-place]").forEach((b) => {
-    b.addEventListener("click", () => {
-      const p = state.places.find((x) => x.name === b.getAttribute("data-place"));
-      if (!p) return;
-      $("place-name").value = p.name;
-      if (p.latitude != null && p.longitude != null) {
-        F.coords = { lat: p.latitude, lng: p.longitude };
-        showCoords();
-        scheduleConditions();
+  /* place chips: 位置が未取得なら直近順、取得済みなら近い順。
+     座標のある釣り場が5ヶ所に満たないときは、残りを直近順で補う
+     （距離の分からない釣り場には距離を表示しない）。 */
+  function renderPlaceChips(fromCoords) {
+    const area = $("place-chips-area");
+    if (!area) return;
+    if (pastPlaces.length === 0) { area.innerHTML = ""; return; }
+    let items;
+    let nearOrder = false;
+    if (fromCoords) {
+      const ranked = pastPlaces
+        .filter((e) => e.lat != null && e.lng != null)
+        .map((e) => ({ entry: e, km: distanceKm(fromCoords.lat, fromCoords.lng, e.lat, e.lng) }))
+        .sort((a, b) => a.km - b.km)
+        .slice(0, 5);
+      if (ranked.length > 0) {
+        nearOrder = true;
+        items = ranked;
+        for (const e of pastPlaces) {
+          if (items.length >= 5) break;
+          if (!items.some((i) => i.entry === e)) items.push({ entry: e, km: null });
+        }
       }
-      appEl.querySelectorAll("[data-place]").forEach((x) =>
-        x.classList.toggle("active", x.getAttribute("data-place") === p.name));
+    }
+    if (!items) items = pastPlaces.slice(0, 5).map((e) => ({ entry: e, km: null }));
+    const currentName = $("place-name").value.trim();
+    area.innerHTML = '<div style="margin-top:0.75rem"><span class="field-label" style="font-size:0.75rem;color:var(--dim)">' +
+      (nearOrder ? "これまでの釣り場（近い順）" : "これまでの釣り場") +
+      '</span><div class="chip-row">' +
+      items.map((i) => {
+        const name = i.entry.place.name;
+        const active = name === currentName;
+        return '<button type="button" class="chip' + (active ? " active" : "") +
+          '" data-place="' + esc(name) + '" aria-pressed="' + active + '">' + esc(name) +
+          (i.km != null ? '<span class="chip-dist">約' + formatDistance(i.km) + "</span>" : "") +
+          "</button>";
+      }).join("") +
+      "</div></div>";
+    area.querySelectorAll("[data-place]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const p = state.places.find((x) => x.name === b.getAttribute("data-place"));
+        if (!p) return;
+        $("place-name").value = p.name;
+        if (p.latitude != null && p.longitude != null) {
+          F.coords = { lat: p.latitude, lng: p.longitude };
+          showCoords();
+          scheduleConditions();
+        }
+        area.querySelectorAll("[data-place]").forEach((x) => {
+          const on = x.getAttribute("data-place") === p.name;
+          x.classList.toggle("active", on);
+          x.setAttribute("aria-pressed", on ? "true" : "false");
+        });
+      });
     });
-  });
+  }
+  renderPlaceChips(null);
 
   function showCoords() {
     const cv = $("coords-view");
@@ -1633,6 +1683,8 @@ function renderForm(editing) {
     } else {
       msg.textContent = label + "釣り場名を入力すると、この位置と一緒に覚えます。";
     }
+    /* 「これまでの釣り場」を、取得した位置から近い順に並び替える */
+    renderPlaceChips(F.coords);
     scheduleConditions();
   }
   $("btn-map-pick").addEventListener("click", () => {
